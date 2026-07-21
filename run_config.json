@@ -1,0 +1,162 @@
+{
+    "dataset_mode": "sample",
+    "train_patients_count": 185,
+    "test_patients_count": 47,
+    "train_rows_count": 8018,
+    "test_rows_count": 1982,
+    "random_seeds_evaluated": [
+        42,
+        100,
+        2026,
+        999,
+        123
+    ],
+    "feature_list": [
+        "Age",
+        "Gender",
+        "ICULOS",
+        "HospAdmTime",
+        "HR",
+        "O2Sat",
+        "Temp",
+        "SBP",
+        "MAP",
+        "Resp",
+        "WBC",
+        "Creatinine",
+        "Bilirubin_total",
+        "Platelets",
+        "Glucose",
+        "Lactate",
+        "pH",
+        "PaCO2",
+        "BUN",
+        "Hgb",
+        "PTT",
+        "HCO3",
+        "Age_nan",
+        "Gender_nan",
+        "ICULOS_nan",
+        "HospAdmTime_nan",
+        "HR_nan",
+        "O2Sat_nan",
+        "Temp_nan",
+        "SBP_nan",
+        "MAP_nan",
+        "Resp_nan",
+        "WBC_nan",
+        "Creatinine_nan",
+        "Bilirubin_total_nan",
+        "Platelets_nan",
+        "Glucose_nan",
+        "Lactate_nan",
+        "pH_nan",
+        "PaCO2_nan",
+        "BUN_nan",
+        "Hgb_nan",
+        "PTT_nan",
+        "HCO3_nan"
+    ],
+    "missingness_rates": {
+        "Age": {
+            "percent_missing": 0.0,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "Gender": {
+            "percent_missing": 0.0,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "ICULOS": {
+            "percent_missing": 0.0,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "HospAdmTime": {
+            "percent_missing": 0.0,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "HR": {
+            "percent_missing": 5.37,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "O2Sat": {
+            "percent_missing": 5.06,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "Temp": {
+            "percent_missing": 4.9,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "SBP": {
+            "percent_missing": 4.87,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "MAP": {
+            "percent_missing": 4.88,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "Resp": {
+            "percent_missing": 5.0,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "WBC": {
+            "percent_missing": 39.68,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "Creatinine": {
+            "percent_missing": 40.0,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "Bilirubin_total": {
+            "percent_missing": 54.98,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "Platelets": {
+            "percent_missing": 39.0,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "Glucose": {
+            "percent_missing": 39.15,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "Lactate": {
+            "percent_missing": 59.86,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "pH": {
+            "percent_missing": 44.95,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "PaCO2": {
+            "percent_missing": 49.86,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "BUN": {
+            "percent_missing": 40.26,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "Hgb": {
+            "percent_missing": 35.27,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "PTT": {
+            "percent_missing": 55.03,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        },
+        "HCO3": {
+            "percent_missing": 45.11,
+            "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
+        }
+    },
+    "imputation_strategy": "Patient-level forward-fill, followed by median fallback, with missingness-indicator flags",
+    "hyperparameters": {
+        "objective": "binary",
+        "metric": "binary_logloss",
+        "boosting_type": "gbdt",
+        "learning_rate": 0.05,
+        "num_leaves": 31,
+        "max_depth": 6,
+        "feature_fraction": 0.8,
+        "verbose": -1,
+        "seed": 123
+    }
+}

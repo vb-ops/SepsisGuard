@@ -1,0 +1,143 @@
+{
+    "metadata": {
+        "dataset_mode": "sample",
+        "sample_label": "Sample Data (n=10,000)",
+        "warning": "Unpaired CI width compared against paired CI width is invalid. Paired bootstrap active.",
+        "simplified_qsofa_threshold": "Simplified qSOFA >= 2",
+        "simplified_qsofa_citation": "Seymour et al. 2016 (JAMA)",
+        "simplified_news2_threshold": "Simplified NEWS2 >= 5",
+        "simplified_news2_citation": "Royal College of Physicians 2017 NEWS2",
+        "primary_seed": 42,
+        "train_size": 8018,
+        "test_size": 1982
+    },
+    "model_performance": {
+        "auroc": 0.9347195341150981,
+        "auroc_95_ci": [
+            0.906797943575429,
+            0.9598336745828493
+        ],
+        "auprc": 0.866786560189243,
+        "auprc_95_ci": [
+            0.8217034288177401,
+            0.9112248648191524
+        ],
+        "brier_score": 0.018482016695084518,
+        "brier_95_ci": [
+            0.013691845274235203,
+            0.024409989761564013
+        ],
+        "sensitivity_at_0.3": 0.7333333333333333,
+        "specificity_at_0.3": 0.9982588508415554
+    },
+    "baseline_comparison": {
+        "qsofa": {
+            "auroc": 0.8311701977181852,
+            "auroc_95_ci": [
+                0.793889777951867,
+                0.8627615275832192
+            ],
+            "auprc": 0.4299630796074353,
+            "auroc_difference_raw_p_value": 0.0,
+            "auroc_difference_adjusted_p_value": 0.0,
+            "auroc_difference_95_ci": [
+                0.0714038688316121,
+                0.13741159675736112
+            ]
+        },
+        "news2": {
+            "auroc": 0.9283905512028345,
+            "auroc_95_ci": [
+                0.9011150265152017,
+                0.9519851538918899
+            ],
+            "auprc": 0.7778989950057378,
+            "auroc_difference_raw_p_value": 0.506,
+            "auroc_difference_adjusted_p_value": 0.506,
+            "auroc_difference_95_ci": [
+                -0.014449769597311443,
+                0.027888614643226055
+            ]
+        }
+    },
+    "subgroups": {
+        "Age_Under_65": {
+            "N": 1019,
+            "positive_cases": 85,
+            "underpowered": false,
+            "auroc": 0.9172313893437462,
+            "auprc": 0.8285602268298932,
+            "auroc_95_ci": [
+                0.8713767955386067,
+                0.9623639741338016
+            ],
+            "raw_p_value_vs_qsofa": 0.0,
+            "adjusted_p_value_vs_qsofa": 0.0
+        },
+        "Age_Over_Equal_65": {
+            "N": 963,
+            "positive_cases": 74,
+            "underpowered": false,
+            "auroc": 0.9506125923448758,
+            "auprc": 0.9027033090535707,
+            "auroc_95_ci": [
+                0.9185110805506612,
+                0.9847545784817437
+            ],
+            "raw_p_value_vs_qsofa": 0.0,
+            "adjusted_p_value_vs_qsofa": 0.0
+        },
+        "Sex_Female": {
+            "N": 1318,
+            "positive_cases": 57,
+            "underpowered": false,
+            "auroc": 0.9497196599746789,
+            "auprc": 0.8672799965401755,
+            "auroc_95_ci": [
+                0.9062530016842326,
+                0.9861139169503931
+            ],
+            "raw_p_value_vs_qsofa": 0.0,
+            "adjusted_p_value_vs_qsofa": 0.0
+        },
+        "Sex_Male": {
+            "N": 664,
+            "positive_cases": 102,
+            "underpowered": false,
+            "auroc": 0.9255983532202917,
+            "auprc": 0.8824177574777,
+            "auroc_95_ci": [
+                0.8855779637757958,
+                0.960059010806072
+            ],
+            "raw_p_value_vs_qsofa": 0.0,
+            "adjusted_p_value_vs_qsofa": 0.0
+        }
+    },
+    "xai_verification": {
+        "shap_top_5": [
+            "Lactate",
+            "WBC",
+            "ICULOS",
+            "Glucose",
+            "O2Sat"
+        ],
+        "cohens_d_top_5": [
+            "Lactate",
+            "O2Sat",
+            "Creatinine",
+            "Bilirubin_total",
+            "WBC"
+        ],
+        "plausibility_agreement": [
+            "Lactate",
+            "WBC",
+            "O2Sat"
+        ],
+        "plausibility_disagreement": [
+            "Creatinine",
+            "Bilirubin_total"
+        ],
+        "shap_stability_score": 0.8757771509167841
+    }
+}

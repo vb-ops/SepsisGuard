@@ -1,0 +1,21 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Start SepsisGuard Server",
+            "type": "shell",
+            "command": "python app.py",
+            "problemMatcher": [],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        },
+        {
+            "label": "Run Retrospective Evaluation Pipeline",
+            "type": "shell",
+            "command": "python evaluation.py",
+            "problemMatcher": []
+        }
+    ]
+}

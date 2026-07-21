@@ -1,0 +1,44 @@
+{
+    "Platelets": {
+        "correlation_t0": -0.33923910702389387,
+        "correlation_t_minus_6": -0.24769334613183616,
+        "correlation_difference": 0.09154576089205771,
+        "leakage_risk_level": "Medium",
+        "action_taken": "Retained with raw missingness flags. Imputed features lagged causally in replay engine."
+    },
+    "Bilirubin_total": {
+        "correlation_t0": 0.5315138296626407,
+        "correlation_t_minus_6": 0.4076979165863077,
+        "correlation_difference": 0.123815913076333,
+        "leakage_risk_level": "Medium",
+        "action_taken": "Retained with raw missingness flags. Imputed features lagged causally in replay engine."
+    },
+    "Creatinine": {
+        "correlation_t0": 0.5391841322015261,
+        "correlation_t_minus_6": 0.4326412862765031,
+        "correlation_difference": 0.10654284592502294,
+        "leakage_risk_level": "Medium",
+        "action_taken": "Retained with raw missingness flags. Imputed features lagged causally in replay engine."
+    },
+    "MAP": {
+        "correlation_t0": -0.3488287644870368,
+        "correlation_t_minus_6": -0.25931289955186215,
+        "correlation_difference": 0.08951586493517466,
+        "leakage_risk_level": "Medium",
+        "action_taken": "Retained with raw missingness flags. Imputed features lagged causally in replay engine."
+    },
+    "Resp": {
+        "correlation_t0": 0.41579557124415706,
+        "correlation_t_minus_6": 0.30599246125432095,
+        "correlation_difference": 0.10980310998983611,
+        "leakage_risk_level": "Medium",
+        "action_taken": "Retained with raw missingness flags. Imputed features lagged causally in replay engine."
+    },
+    "O2Sat": {
+        "correlation_t0": -0.5553572559101267,
+        "correlation_t_minus_6": -0.4183269425782584,
+        "correlation_difference": 0.13703031333186833,
+        "leakage_risk_level": "Medium",
+        "action_taken": "Retained with raw missingness flags. Imputed features lagged causally in replay engine."
+    }
+}
