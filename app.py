@@ -36,23 +36,16 @@ app.add_middleware(
 
 # Portable Directory & Path Resolution
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-default_excel = os.path.join(BASE_DIR, "data", "PhysioNet2019_Combined_SetsAB.xlsx")
-fallback_excel = r"C:\Users\43611106\Documents\lastyrproj\PhysioNet2019_Combined_SetsAB.xlsx"
-
-if os.path.exists(default_excel):
-    excel_path = default_excel
-elif os.path.exists(fallback_excel):
-    excel_path = fallback_excel
-else:
-    excel_path = default_excel
-
 static_dir = os.path.join(BASE_DIR, "static")
 session_log_path = os.path.join(BASE_DIR, "session_logs.jsonl")
 latency_log_path = os.path.join(BASE_DIR, "latency_log.jsonl")
 os.makedirs(static_dir, exist_ok=True)
 
-# Imports from evaluation & live_stream
-from evaluation import features_info, feature_names, raw_to_clean
+# Imports from dataset, evaluation & live_stream
+from dataset import (
+    features_info, feature_names, raw_to_clean,
+    load_full_frame, load_patient, list_patient_ids, describe_source, DATASET_MODE,
+)
 from live_stream import ReplayEngine
 
 # 1. Check/Run Retrospective evaluation on Startup
@@ -69,7 +62,8 @@ with open(evaluation.run_config_path, "r") as f:
     run_config = json.load(f)
     
 # We will train a primary model on startup for API predictions
-df_raw = pd.read_excel(excel_path, sheet_name="Combined_Data", header=1)
+print(f"Dataset mode: {DATASET_MODE}")
+df_raw = load_full_frame()
 df_processed, _, train_medians = evaluation.preprocess_and_impute(df_raw)
 df_processed = evaluation.compute_simplified_baselines(df_processed)
 
@@ -83,22 +77,49 @@ train_ds = lgb.Dataset(X_tr, label=y_tr)
 primary_model = lgb.train(run_config["hyperparameters"], train_ds, num_boost_round=150)
 print("Primary model initialized successfully!")
 
-# Patient group mapping (for timeline baseline view)
-patient_groups = {}
-for pid, p_df in df_raw.groupby("Patient ID"):
-    p_sorted = p_df.sort_values(by="ICU LOS\n(hrs)")
+# Patient timeline access.
+#
+# Previously every patient's full record list was materialised into a dict at
+# startup. That is fine for 232 patients but does not survive the ~40,336-patient
+# full corpus, so records are now built on demand and memoised.
+PATIENT_IDS = list_patient_ids()
+print(f"{len(PATIENT_IDS):,} patients available.")
+
+_patient_record_cache = {}
+# Bound the cache so a long session over the full corpus cannot grow without limit.
+_PATIENT_CACHE_LIMIT = 256
+
+# Maximum patient IDs pushed to the browser in one message.
+PATIENT_LIST_LIMIT = int(os.environ.get("SEPSISGUARD_PATIENT_LIST_LIMIT", "1000"))
+
+
+def get_patient_records(pid):
+    """Return a patient's timeline as a list of plain dicts (None for missing)."""
+    cached = _patient_record_cache.get(pid)
+    if cached is not None:
+        return cached
+
+    try:
+        p_sorted = load_patient(pid)
+    except ValueError:
+        return []
+
     records = []
-    for _, row in p_sorted.iterrows():
+    for row in p_sorted.to_dict("records"):
         rec = {
             "PatientID": pid,
             "Dataset": row["Dataset"],
-            "SepsisLabel": int(row["Sepsis\nLabel"])
+            "SepsisLabel": int(row["SepsisLabel"]),
         }
-        for f in features_info:
-            val = row[f["raw"]]
-            rec[f["name"]] = float(val) if pd.notna(val) else None
+        for name in feature_names:
+            val = row[name]
+            rec[name] = float(val) if pd.notna(val) else None
         records.append(rec)
-    patient_groups[pid] = records
+
+    if len(_patient_record_cache) >= _PATIENT_CACHE_LIMIT:
+        _patient_record_cache.pop(next(iter(_patient_record_cache)))
+    _patient_record_cache[pid] = records
+    return records
 
 # REST API models
 class EventLogPayload(BaseModel):
@@ -179,72 +200,95 @@ async def log_usability_event(payload: EventLogPayload):
         
     return JSONResponse(content={"status": "success", "message": "Usability log event stored successfully"})
 
+@app.get("/api/session_logs")
+async def get_session_logs(session_id: Optional[str] = Query(None)):
+    """
+    Return recorded usability-study events so a session can be exported from the
+    dashboard. Optionally filtered to one session_id.
+    """
+    if not os.path.exists(session_log_path):
+        return JSONResponse(content={"events": [], "count": 0})
+
+    events = []
+    with open(session_log_path, "r") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if session_id is None or entry.get("session_id") == session_id:
+                events.append(entry)
+
+    return JSONResponse(content={"events": events, "count": len(events)})
+
+
+def _compute_replay_counts(chunk_rows=200_000):
+    """
+    Batched alarm-suppression replay over the entire dataset.
+
+    Predictions use raw (un-imputed) values plus missingness flags, matching the
+    original per-row implementation exactly. Rows are chunked so peak memory stays
+    bounded on the full corpus.
+    """
+    frame = load_full_frame().sort_values(["Patient ID", "ICULOS"], kind="stable")
+    ordered_columns = feature_names + [f"{f}_nan" for f in feature_names]
+
+    probs = np.empty(len(frame), dtype=np.float64)
+    for start in range(0, len(frame), chunk_rows):
+        block = frame.iloc[start:start + chunk_rows]
+        raw = block[feature_names].astype("float64")
+        flags = raw.isna().astype("int64").add_suffix("_nan")
+        probs[start:start + len(block)] = primary_model.predict(
+            pd.concat([raw, flags], axis=1)[ordered_columns]
+        )
+
+    prob_s = pd.Series(probs, index=frame.index)
+    pid = frame["Patient ID"]
+
+    # Sustained = the immediately preceding hour for the same patient also crossed
+    # threshold. Equivalent to the previous risk_history[-2] lookback.
+    prev_prob = prob_s.groupby(pid).shift(1)
+    is_sustained = (prev_prob >= 0.3) & (prob_s >= 0.3)
+
+    # Organ markers use the same missing-value fallbacks as the original loop.
+    lactate = frame["Lactate"].fillna(0.0)
+    o2sat = frame["O2Sat"].fillna(100.0)
+    severe_organ = (lactate > 2.0) & (o2sat < 90.0)
+
+    unsuppressed = prob_s >= 0.3
+    suppressed = unsuppressed & (is_sustained | severe_organ)
+    never_sepsis = frame.groupby("Patient ID")["SepsisLabel"].transform("max") == 0
+
+    return {
+        "total_unsuppressed": int(unsuppressed.sum()),
+        "total_suppressed": int(suppressed.sum()),
+        "false_alarms_unsuppressed": int((unsuppressed & never_sepsis).sum()),
+        "false_alarms_suppressed": int((suppressed & never_sepsis).sum()),
+    }
+
+
 # Replay simulation endpoint for Alarm Fatigue Evidence
 @app.get("/api/replay_results")
 async def get_alarm_replay_results():
     print("Replaying all patient histories through alert suppression logic...")
-    # This retrospectively runs alarm-suppression across the test set to evaluate alarm fatigue
-    # We will compute: unsuppressed alarms count vs. suppressed alarms count, and false alarm rate
-    total_unsuppressed = 0
-    total_suppressed = 0
-    false_alarms_unsuppressed = 0
-    false_alarms_suppressed = 0
-    
-    total_sepsis_patients = 0
-    total_no_sepsis_patients = 0
-    
-    for pid, records in patient_groups.items():
-        # Determine if patient ever got sepsis (ground truth)
-        ever_sepsis = any(r["SepsisLabel"] == 1 for r in records)
-        if ever_sepsis:
-            total_sepsis_patients += 1
-        else:
-            total_no_sepsis_patients += 1
-            
-        risk_history = []
-        
-        for record in records:
-            # Predict risk
-            row_data = {}
-            for col in feature_names:
-                val = record.get(col)
-                row_data[col] = [float(val) if val is not None else np.nan]
-            df_pred = pd.DataFrame(row_data)
-            # Add missingness flags
-            for col in feature_names:
-                df_pred[f"{col}_nan"] = [1 if record.get(col) is None else 0]
-                
-            prob = float(primary_model.predict(df_pred)[0])
-            
-            # Suppression logic
-            risk_history.append(prob)
-            if len(risk_history) > 4:
-                risk_history.pop(0)
-                
-            is_sustained = len(risk_history) >= 2 and risk_history[-2] >= 0.3 and prob >= 0.3
-            
-            # Organ markers
-            lac = record.get("Lactate", 0.0) or 0.0
-            o2 = record.get("O2Sat", 100.0) or 100.0
-            severe_organ = bool(lac > 2.0 and o2 < 90.0)
-            
-            # Unsuppressed alert
-            unsuppressed = bool(prob >= 0.3)
-            
-            # Suppressed alert
-            suppressed = bool(prob >= 0.3 and (is_sustained or severe_organ))
-            
-            if unsuppressed:
-                total_unsuppressed += 1
-                if not ever_sepsis:
-                    false_alarms_unsuppressed += 1
-            if suppressed:
-                total_suppressed += 1
-                if not ever_sepsis:
-                    false_alarms_suppressed += 1
-                    
+    # Retrospectively runs alarm-suppression across every patient to evaluate alarm
+    # fatigue: unsuppressed vs. suppressed alarm counts, and false alarm rates.
+    #
+    # This used to call model.predict() once per patient-hour. Batched into chunked
+    # predictions and vectorised suppression logic, it is identical arithmetic but
+    # tractable on the ~1.55M-row full corpus.
+    counts = await asyncio.to_thread(_compute_replay_counts)
+
+    total_unsuppressed = counts["total_unsuppressed"]
+    total_suppressed = counts["total_suppressed"]
+    false_alarms_unsuppressed = counts["false_alarms_unsuppressed"]
+    false_alarms_suppressed = counts["false_alarms_suppressed"]
+
     suppression_pct = ((total_unsuppressed - total_suppressed) / total_unsuppressed * 100.0) if total_unsuppressed > 0 else 0.0
-    
+
     return JSONResponse(content={
         "total_unsuppressed_alarms": total_unsuppressed,
         "total_suppressed_alarms": total_suppressed,
@@ -386,21 +430,35 @@ async def websocket_endpoint(websocket: WebSocket):
     print("Static WebSocket client connected.")
     
     try:
-        # Initial greeting: Send list of patients
-        patient_ids = sorted(list(patient_groups.keys()))
+        # Initial greeting: Send list of patients.
+        # The sample dataset sends every ID, preserving existing dashboard behaviour.
+        # The full corpus is capped so the browser is not handed ~40k <option> nodes;
+        # clients narrow the rest with a "search_patients" message.
         await websocket.send_text(json.dumps({
             "type": "patients_list",
-            "patients": patient_ids
+            "patients": PATIENT_IDS[:PATIENT_LIST_LIMIT],
+            "total_patients": len(PATIENT_IDS),
+            "truncated": len(PATIENT_IDS) > PATIENT_LIST_LIMIT
         }))
-        
+
         while True:
             data = await websocket.receive_text()
             message = json.loads(data)
             msg_type = message.get("type")
             
-            if msg_type == "get_patient_timeline":
+            if msg_type == "search_patients":
+                query = str(message.get("query", "")).strip().upper()
+                matches = [p for p in PATIENT_IDS if query in p.upper()] if query else PATIENT_IDS
+                await websocket.send_text(json.dumps({
+                    "type": "patients_list",
+                    "patients": matches[:PATIENT_LIST_LIMIT],
+                    "total_patients": len(matches),
+                    "truncated": len(matches) > PATIENT_LIST_LIMIT
+                }))
+
+            elif msg_type == "get_patient_timeline":
                 pid = message.get("patient_id")
-                timeline = patient_groups.get(pid, [])
+                timeline = get_patient_records(pid)
                 
                 # Precompute predictions for all steps in the timeline to send
                 precomputed_timeline = []

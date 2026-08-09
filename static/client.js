@@ -29,6 +29,11 @@ const vitalsNorms = {
 
 // DOM Elements
 const patientSelect = document.getElementById("patient-select");
+const patientSearch = document.getElementById("patient-search");
+const patientCountHint = document.getElementById("patient-count-hint");
+const sampleDataBadge = document.getElementById("sample-data-badge");
+const sampleDataBadgeText = document.getElementById("sample-data-badge-text");
+const toastContainer = document.getElementById("toast-container");
 const toggleMuteBtn = document.getElementById("toggle-mute-btn");
 const muteIcon = document.getElementById("mute-icon");
 const ttsStatusText = document.querySelector(".tts-status-text");
@@ -80,6 +85,13 @@ const aboutModalClose = document.getElementById("about-modal-close");
 const aboutModalOk = document.getElementById("about-modal-ok");
 const modalMetricsTableBody = document.getElementById("modal-metrics-table-body");
 const modalSubgroupGrid = document.getElementById("modal-subgroup-grid");
+const modalDatasetMode = document.getElementById("modal-dataset-mode");
+const modalLeakageTableBody = document.getElementById("modal-leakage-table-body");
+const modalLatencyGrid = document.getElementById("modal-latency-grid");
+const modalAlarmEvidence = document.getElementById("modal-alarm-evidence");
+const modalSessionId = document.getElementById("modal-session-id");
+const exportSessionBtn = document.getElementById("export-session-btn");
+const exportAllBtn = document.getElementById("export-all-btn");
 
 const actionModal = document.getElementById("action-modal");
 const actionModalTitle = document.getElementById("action-modal-title");
@@ -96,6 +108,51 @@ const btnDismissAlert = document.getElementById("btn-dismiss-alert");
 // Layout Switcher
 const layoutToggleBtn = document.getElementById("layout-toggle-btn");
 const layoutToggleText = document.getElementById("layout-toggle-text");
+
+// 0. Toast notifications
+// Replaces window.alert(), which blocks the event loop and stalls the replay
+// stream mid-stride — unacceptable while a live timeline is playing.
+const TOAST_ICONS = {
+    success: "fa-circle-check",
+    info: "fa-circle-info",
+    warning: "fa-triangle-exclamation",
+    error: "fa-circle-exclamation"
+};
+
+function showToast(message, kind = "success", timeoutMs = 4000) {
+    if (!toastContainer) return;
+
+    const toast = document.createElement("div");
+    toast.className = `toast toast-${kind}`;
+    toast.innerHTML = `
+        <i class="fa-solid ${TOAST_ICONS[kind] || TOAST_ICONS.info}" aria-hidden="true"></i>
+        <span class="toast-message"></span>
+        <button class="toast-close" aria-label="Dismiss notification">&times;</button>
+    `;
+    toast.querySelector(".toast-message").textContent = message;
+
+    const dismiss = () => {
+        toast.classList.add("toast-leaving");
+        setTimeout(() => toast.remove(), 220);
+    };
+    toast.querySelector(".toast-close").addEventListener("click", dismiss);
+
+    toastContainer.appendChild(toast);
+    // Force a reflow, then flip the class. requestAnimationFrame is throttled in
+    // background tabs, which would leave the toast permanently invisible.
+    void toast.offsetWidth;
+    toast.classList.add("toast-visible");
+    if (timeoutMs > 0) setTimeout(dismiss, timeoutMs);
+}
+
+// Format a bootstrap p-value honestly. With 1,000 resamples the smallest
+// resolvable value is 0.001, so anything at the floor is reported as "< 0.001"
+// rather than an exponential that implies far more precision than exists.
+function formatPValue(p) {
+    if (p === null || p === undefined || Number.isNaN(p)) return "—";
+    if (p < 0.001) return "p < 0.001";
+    return `p = ${p.toFixed(3)}`;
+}
 
 // 1. Initial counterbalancing assignment
 function initCounterbalancing() {
@@ -183,7 +240,7 @@ function initStaticWebSocket() {
         
         switch (message.type) {
             case "patients_list":
-                populateDropdown(message.patients);
+                populateDropdown(message.patients, message.total_patients, message.truncated);
                 break;
             case "patient_timeline":
                 handleStaticTimelineReceived(message.timeline);
@@ -204,15 +261,43 @@ function initStaticWebSocket() {
     };
 }
 
-// Populate Patient ID Dropdown
-function populateDropdown(patients) {
+// Populate Patient ID Dropdown.
+// The server caps how many IDs it sends (the full PhysioNet corpus has ~40k
+// patients), so the count hint tells the user when they need to narrow the filter.
+function populateDropdown(patients, totalPatients, truncated) {
+    const previousSelection = currentPatientId;
+
     patientSelect.innerHTML = '<option value="" disabled selected>Select Patient...</option>';
+    const fragment = document.createDocumentFragment();
     patients.forEach(pid => {
         const opt = document.createElement("option");
         opt.value = pid;
         opt.textContent = pid;
-        patientSelect.appendChild(opt);
+        if (pid === previousSelection) opt.selected = true;
+        fragment.appendChild(opt);
     });
+    patientSelect.appendChild(fragment);
+
+    if (patientCountHint) {
+        const total = (totalPatients === undefined) ? patients.length : totalPatients;
+        if (total === 0) {
+            patientCountHint.textContent = "No matching patients";
+            patientCountHint.classList.add("hint-empty");
+        } else if (truncated) {
+            patientCountHint.textContent = `Showing ${patients.length} of ${total.toLocaleString()} — refine the filter`;
+            patientCountHint.classList.remove("hint-empty");
+        } else {
+            patientCountHint.textContent = `${total.toLocaleString()} patient${total === 1 ? "" : "s"}`;
+            patientCountHint.classList.remove("hint-empty");
+        }
+    }
+}
+
+// Debounced server-side patient search
+let patientSearchTimer = null;
+function requestPatientSearch(query) {
+    if (!staticSocket || staticSocket.readyState !== WebSocket.OPEN) return;
+    staticSocket.send(JSON.stringify({ type: "search_patients", query: query }));
 }
 
 // Static Timeline Loader
@@ -848,6 +933,121 @@ function stopSpeaking() {
 }
 
 // 8. REST APIs Fetchers (Startup details)
+// Render an AUROC-difference comparison cell. A confidence interval that spans
+// zero means "no detectable difference" — the interface says so plainly rather
+// than letting a bare p-value imply superiority.
+function renderComparison(baseline) {
+    const p = baseline.auroc_difference_adjusted_p_value;
+    const ci = baseline.auroc_difference_95_ci;
+    const pText = formatPValue(p);
+
+    if (!ci) return pText;
+
+    const spansZero = ci[0] <= 0 && ci[1] >= 0;
+    const ciText = `Δ ${ci[0] >= 0 ? "+" : ""}${ci[0].toFixed(3)} to ${ci[1] >= 0 ? "+" : ""}${ci[1].toFixed(3)}`;
+    const verdict = spansZero
+        ? '<span class="sig-badge sig-none">no significant difference</span>'
+        : '<span class="sig-badge sig-yes">significant</span>';
+
+    return `${pText}<br><span class="ci-subtext">${ciText}</span><br>${verdict}`;
+}
+
+function fetchLeakageAudit() {
+    fetch("/api/leakage_audit")
+        .then(res => res.json())
+        .then(data => {
+            if (!modalLeakageTableBody) return;
+            if (data.error) {
+                modalLeakageTableBody.innerHTML = `<tr><td colspan="5">${data.error}</td></tr>`;
+                return;
+            }
+            const rows = Object.entries(data).map(([feature, r]) => `
+                <tr>
+                    <td><strong>${feature}</strong></td>
+                    <td>${r.correlation_t0.toFixed(3)}</td>
+                    <td>${r.correlation_t_minus_6.toFixed(3)}</td>
+                    <td>${r.correlation_difference >= 0 ? "+" : ""}${r.correlation_difference.toFixed(3)}</td>
+                    <td><span class="risk-chip risk-${r.leakage_risk_level.toLowerCase()}">${r.leakage_risk_level}</span></td>
+                </tr>
+            `).join("");
+            modalLeakageTableBody.innerHTML = rows || `<tr><td colspan="5">No audit entries.</td></tr>`;
+        })
+        .catch(() => {
+            if (modalLeakageTableBody) {
+                modalLeakageTableBody.innerHTML = `<tr><td colspan="5">Could not load leakage audit.</td></tr>`;
+            }
+        });
+}
+
+function fetchLatencyDetail() {
+    fetch("/api/latency_stats")
+        .then(res => res.json())
+        .then(data => {
+            if (!modalLatencyGrid) return;
+            if (!data.total_runs) {
+                modalLatencyGrid.innerHTML = `<span class="evidence-loading">No inference runs recorded yet — start a replay to collect latency samples.</span>`;
+                return;
+            }
+            modalLatencyGrid.innerHTML = `
+                <div class="evidence-tile"><span class="evidence-label">Mean</span><strong>${data.mean_ms.toFixed(1)} ms</strong></div>
+                <div class="evidence-tile"><span class="evidence-label">p50</span><strong>${data.p50_ms.toFixed(1)} ms</strong></div>
+                <div class="evidence-tile"><span class="evidence-label">p95</span><strong>${data.p95_ms.toFixed(1)} ms</strong></div>
+                <div class="evidence-tile"><span class="evidence-label">p99</span><strong>${data.p99_ms.toFixed(1)} ms</strong></div>
+                <div class="evidence-tile"><span class="evidence-label">Samples</span><strong>${data.total_runs.toLocaleString()}</strong></div>
+            `;
+        })
+        .catch(() => {
+            if (modalLatencyGrid) {
+                modalLatencyGrid.innerHTML = `<span class="evidence-loading">Could not load latency statistics.</span>`;
+            }
+        });
+}
+
+function runAlarmReplay() {
+    if (!modalAlarmEvidence) return;
+    modalAlarmEvidence.innerHTML = `<span class="evidence-loading"><i class="fa-solid fa-spinner fa-spin"></i> Replaying every patient-hour through suppression logic…</span>`;
+
+    fetch("/api/replay_results")
+        .then(res => res.json())
+        .then(d => {
+            modalAlarmEvidence.innerHTML = `
+                <div class="evidence-tile"><span class="evidence-label">Raw alarms</span><strong>${d.total_unsuppressed_alarms.toLocaleString()}</strong></div>
+                <div class="evidence-tile"><span class="evidence-label">After suppression</span><strong>${d.total_suppressed_alarms.toLocaleString()}</strong></div>
+                <div class="evidence-tile evidence-good"><span class="evidence-label">Alarms avoided</span><strong>${d.alarms_avoided_count.toLocaleString()} (${d.suppression_effectiveness_pct.toFixed(1)}%)</strong></div>
+                <div class="evidence-tile"><span class="evidence-label">False-alarm rate before</span><strong>${d.false_alarm_rate_before_suppression_pct.toFixed(2)}%</strong></div>
+                <div class="evidence-tile evidence-good"><span class="evidence-label">False-alarm rate after</span><strong>${d.false_alarm_rate_after_suppression_pct.toFixed(2)}%</strong></div>
+            `;
+            showToast(`Suppression avoided ${d.alarms_avoided_count.toLocaleString()} alarms (${d.suppression_effectiveness_pct.toFixed(1)}%)`, "success");
+        })
+        .catch(() => {
+            modalAlarmEvidence.innerHTML = `<span class="evidence-loading">Replay failed. Check the server log.</span>`;
+            showToast("Alarm replay failed", "error");
+        });
+}
+
+// Export anonymized usability-study events
+function exportSessionLogs(onlyThisSession) {
+    const url = onlyThisSession ? `/api/session_logs?session_id=${encodeURIComponent(sessionId)}` : "/api/session_logs";
+    fetch(url)
+        .then(res => res.json())
+        .then(data => {
+            if (!data.count) {
+                showToast("No session events recorded yet", "warning");
+                return;
+            }
+            const blob = new Blob([JSON.stringify(data.events, null, 2)], { type: "application/json" });
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(blob);
+            link.download = onlyThisSession ? `sepsisguard_${sessionId}.json` : "sepsisguard_all_sessions.json";
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            URL.revokeObjectURL(link.href);
+            showToast(`Exported ${data.count} event${data.count === 1 ? "" : "s"}`, "success");
+        })
+        .catch(() => showToast("Export failed", "error"));
+}
+
 function fetchAcademicMetrics() {
     fetch("/api/metrics")
         .then(res => res.json())
@@ -866,17 +1066,37 @@ function fetchAcademicMetrics() {
                     <td>${data.baseline_comparison.news2.auroc.toFixed(3)} (95% CI: ${data.baseline_comparison.news2.auroc_95_ci[0].toFixed(3)}–${data.baseline_comparison.news2.auroc_95_ci[1].toFixed(3)})</td>
                     <td>${data.baseline_comparison.news2.auprc.toFixed(3)}</td>
                     <td>—</td>
-                    <td>p = ${data.baseline_comparison.news2.auroc_difference_adjusted_p_value.toExponential(2)}</td>
+                    <td>${renderComparison(data.baseline_comparison.news2)}</td>
                 </tr>
                 <tr>
                     <td><strong>qSOFA Score Baseline</strong></td>
                     <td>${data.baseline_comparison.qsofa.auroc.toFixed(3)} (95% CI: ${data.baseline_comparison.qsofa.auroc_95_ci[0].toFixed(3)}–${data.baseline_comparison.qsofa.auroc_95_ci[1].toFixed(3)})</td>
                     <td>${data.baseline_comparison.qsofa.auprc.toFixed(3)}</td>
                     <td>—</td>
-                    <td>p = ${data.baseline_comparison.qsofa.auroc_difference_adjusted_p_value.toExponential(2)}</td>
+                    <td>${renderComparison(data.baseline_comparison.qsofa)}</td>
                 </tr>
             `;
-            
+
+            // Dataset provenance badge + modal line, driven by real metadata so the
+            // interface stays truthful when running against the full corpus.
+            const meta = data.metadata || {};
+            if (sampleDataBadgeText && meta.sample_label) {
+                sampleDataBadgeText.textContent = meta.sample_label;
+                sampleDataBadge.setAttribute(
+                    "data-tooltip",
+                    `${meta.total_patients?.toLocaleString() ?? "?"} patients · ` +
+                    `${meta.total_rows?.toLocaleString() ?? "?"} rows · ` +
+                    `${meta.ever_sepsis_patients ?? "?"} ever-sepsis`
+                );
+                sampleDataBadge.classList.toggle("badge-full-corpus", meta.dataset_mode === "full");
+            }
+            if (modalDatasetMode) {
+                modalDatasetMode.textContent =
+                    `${meta.sample_label ?? "unknown"} — ${meta.total_patients?.toLocaleString() ?? "?"} patients, ` +
+                    `${meta.ever_sepsis_patients ?? "?"} of whom develop sepsis ` +
+                    `(split seed ${meta.split_seed ?? "?"}, model seed ${meta.model_seed ?? "?"})`;
+            }
+
             // Render subgroup grids
             modalSubgroupGrid.innerHTML = "";
             for (const subgroup in data.subgroups) {
@@ -1023,7 +1243,7 @@ btnOrderCultures.addEventListener("click", () => {
         "This will order bilateral blood cultures. Protocol requires drawing cultures before administering new empiric antibiotics.",
         () => {
             logUsabilityEvent("protocol_action", "order", "Blood Cultures Ordered");
-            alert("Order placed successfully!");
+            showToast("Blood cultures ordered", "success");
         }
     );
 });
@@ -1034,7 +1254,7 @@ btnOrderFluids.addEventListener("click", () => {
         "Initiate crystalloid fluid resuscitation protocol (30 mL/kg). Target MAP is >= 65 mmHg.",
         () => {
             logUsabilityEvent("protocol_action", "order", "IV Fluid Resuscitation Initiated");
-            alert("Fluid resuscitation protocol initiated.");
+            showToast("IV fluid resuscitation initiated", "success");
         }
     );
 });
@@ -1045,7 +1265,7 @@ btnOrderAntibiotics.addEventListener("click", () => {
         "Order broad-spectrum empiric antimicrobials. Ensure blood cultures have been ordered/drawn first.",
         () => {
             logUsabilityEvent("protocol_action", "order", "Empiric Antibiotics Ordered");
-            alert("Antibiotics order placed successfully!");
+            showToast("Empiric antibiotics ordered", "success");
         }
     );
 });
@@ -1076,7 +1296,7 @@ btnDismissAlert.addEventListener("click", () => {
         const reason = document.getElementById("dismiss-reason").value;
         logUsabilityEvent("protocol_action", "dismiss", `Alert dismissed: ${reason}`);
         actionModal.classList.add("hidden");
-        alert("Alert dismissed.");
+        showToast("Sepsis alert dismissed", "info");
     };
     
     actionModalFooter.appendChild(cancelBtn);
@@ -1122,22 +1342,166 @@ readAloudBtn.addEventListener("click", () => {
     speakText(explanationTextBox.innerText);
 });
 
-// Modals Open/Close
-aboutModalTrigger.addEventListener("click", () => {
+// Modals Open/Close, with focus management so keyboard and screen-reader users
+// are not left tabbing around behind an open dialog.
+let lastFocusedElement = null;
+
+function openModal(modal) {
+    const active = document.activeElement;
+    // document.body is not focusable, so remember it only if it can actually
+    // take focus back — otherwise focus would be stranded on a hidden element.
+    lastFocusedElement = (active && active !== document.body && typeof active.focus === "function")
+        ? active
+        : null;
+
+    modal.classList.remove("hidden");
+    const focusable = modal.querySelector(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+    );
+    if (focusable) focusable.focus();
+}
+
+function closeModal(modal) {
+    // Move focus out before hiding, so it never rests on a display:none element.
+    const target = (lastFocusedElement && document.contains(lastFocusedElement))
+        ? lastFocusedElement
+        : aboutModalTrigger;
+    if (target && typeof target.focus === "function") target.focus();
+
+    modal.classList.add("hidden");
+    lastFocusedElement = null;
+}
+
+function openAboutModal() {
     fetchAcademicMetrics();
-    aboutModal.classList.remove("hidden");
+    fetchLeakageAudit();
+    fetchLatencyDetail();
+    if (modalSessionId) modalSessionId.textContent = sessionId;
+    openModal(aboutModal);
+}
+
+aboutModalTrigger.addEventListener("click", openAboutModal);
+aboutModalClose.addEventListener("click", () => closeModal(aboutModal));
+aboutModalOk.addEventListener("click", () => closeModal(aboutModal));
+actionModalClose.addEventListener("click", () => closeModal(actionModal));
+
+// Click the backdrop to dismiss
+[aboutModal, actionModal].forEach(modal => {
+    modal.addEventListener("mousedown", (e) => {
+        if (e.target === modal) closeModal(modal);
+    });
 });
 
-aboutModalClose.addEventListener("click", () => aboutModal.classList.add("hidden"));
-aboutModalOk.addEventListener("click", () => aboutModal.classList.add("hidden"));
-actionModalClose.addEventListener("click", () => actionModal.classList.add("hidden"));
+// Keep Tab focus inside an open dialog
+document.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    const modal = [actionModal, aboutModal].find(m => !m.classList.contains("hidden"));
+    if (!modal) return;
+
+    const focusables = Array.from(modal.querySelectorAll(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+    )).filter(el => !el.disabled && el.offsetParent !== null);
+    if (!focusables.length) return;
+
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+    }
+});
+
+// Patient filter (server-side search; the full corpus is far too large to filter
+// client-side, and the server caps how many IDs it returns).
+if (patientSearch) {
+    patientSearch.addEventListener("input", () => {
+        clearTimeout(patientSearchTimer);
+        patientSearchTimer = setTimeout(() => requestPatientSearch(patientSearch.value), 180);
+    });
+    // Enter selects the sole remaining match
+    patientSearch.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        const options = Array.from(patientSelect.options).filter(o => o.value);
+        if (options.length === 1) {
+            patientSelect.value = options[0].value;
+            patientSelect.dispatchEvent(new Event("change"));
+        }
+    });
+}
+
+// Study-modal actions
+document.addEventListener("click", (e) => {
+    if (e.target.closest("#run-alarm-replay-btn")) runAlarmReplay();
+});
+if (exportSessionBtn) exportSessionBtn.addEventListener("click", () => exportSessionLogs(true));
+if (exportAllBtn) exportAllBtn.addEventListener("click", () => exportSessionLogs(false));
+
+// Global keyboard shortcuts
+document.addEventListener("keydown", (e) => {
+    // Escape always closes the topmost dialog, even while typing
+    if (e.key === "Escape") {
+        if (!actionModal.classList.contains("hidden")) return closeModal(actionModal);
+        if (!aboutModal.classList.contains("hidden")) return closeModal(aboutModal);
+        return;
+    }
+
+    // Never hijack keys while the user is typing into a field
+    const tag = (e.target.tagName || "").toLowerCase();
+    const typing = tag === "input" || tag === "select" || tag === "textarea" || e.target.isContentEditable;
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+
+    switch (e.key) {
+        case "/":
+            e.preventDefault();
+            if (patientSearch) patientSearch.focus();
+            break;
+        case "?":
+            e.preventDefault();
+            openAboutModal();
+            break;
+        case " ":
+            if (!playBtn.disabled || !pauseBtn.classList.contains("hidden")) {
+                e.preventDefault();
+                (isPlaying ? pauseBtn : playBtn).click();
+            }
+            break;
+        case "ArrowLeft":
+            if (!timelineSlider.disabled) {
+                e.preventDefault();
+                timelineSlider.value = Math.max(+timelineSlider.min, +timelineSlider.value - 1);
+                timelineSlider.dispatchEvent(new Event("input"));
+            }
+            break;
+        case "ArrowRight":
+            if (!timelineSlider.disabled) {
+                e.preventDefault();
+                timelineSlider.value = Math.min(+timelineSlider.max, +timelineSlider.value + 1);
+                timelineSlider.dispatchEvent(new Event("input"));
+            }
+            break;
+        case "l":
+        case "L":
+            layoutToggleBtn.click();
+            break;
+        case "m":
+        case "M":
+            toggleMuteBtn.click();
+            break;
+    }
+});
 
 // Init connections on load
 window.onload = () => {
     initCounterbalancing();
     initStaticWebSocket();
     fetchLatencyStats();
-    
+    // Populates the dataset provenance badge from real metadata on first paint
+    fetchAcademicMetrics();
+
     // Chrome initial voice fetch requirement
     if (window.speechSynthesis) {
         window.speechSynthesis.getVoices();

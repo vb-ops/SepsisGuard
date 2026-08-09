@@ -23,6 +23,7 @@ wheels/
 
 # Virtual Environment
 .venv/
+.venv-*/
 venv/
 ENV/
 env.bak/
@@ -33,6 +34,10 @@ session_logs.jsonl
 latency_log.jsonl
 *.log
 
+# Full PhysioNet corpus + its build cache (large; download separately)
+data/physionet2019/
+data/_full_corpus_cache.parquet
+
 # OS / Editor Specific
 .DS_Store
 Thumbs.db
@@ -41,3 +46,6 @@ Thumbs.db
 # Environment Variables
 .env
 .env.local
+
+# Machine-local Claude Code state (launch.json is shared; settings.local.json is not)
+.claude/settings.local.json

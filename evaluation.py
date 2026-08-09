@@ -12,121 +12,106 @@ sys.stdout.reconfigure(encoding='utf-8')
 
 # Portable Directory & Path Resolution
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-default_excel = os.path.join(BASE_DIR, "data", "PhysioNet2019_Combined_SetsAB.xlsx")
-fallback_excel = r"C:\Users\43611106\Documents\lastyrproj\PhysioNet2019_Combined_SetsAB.xlsx"
-
-if os.path.exists(default_excel):
-    excel_path = default_excel
-elif os.path.exists(fallback_excel):
-    excel_path = fallback_excel
-else:
-    excel_path = default_excel
 
 metrics_json_path = os.path.join(BASE_DIR, "metrics_summary.json")
 leakage_json_path = os.path.join(BASE_DIR, "leakage_audit.json")
 run_config_path = os.path.join(BASE_DIR, "run_config.json")
 
-# Features info
-features_info = [
-    {"raw": "Age\n(yrs)", "name": "Age", "default": 60.0},
-    {"raw": "Gender\n(0=F,1=M)", "name": "Gender", "default": 1.0},
-    {"raw": "ICU LOS\n(hrs)", "name": "ICULOS", "default": 24.0},
-    {"raw": "Hosp→ICU\n(hrs)", "name": "HospAdmTime", "default": -48.0},
-    {"raw": "HR\n(bpm)", "name": "HR", "default": 80.0},
-    {"raw": "O₂ Sat\n(%)", "name": "O2Sat", "default": 97.0},
-    {"raw": "Temp\n(°C)", "name": "Temp", "default": 37.0},
-    {"raw": "SBP\n(mmHg)", "name": "SBP", "default": 120.0},
-    {"raw": "MAP\n(mmHg)", "name": "MAP", "default": 80.0},
-    {"raw": "Resp\n(/min)", "name": "Resp", "default": 16.0},
-    {"raw": "WBC\n(×10⁹/L)", "name": "WBC", "default": 8.0},
-    {"raw": "Creatinine\n(mg/dL)", "name": "Creatinine", "default": 1.0},
-    {"raw": "Bilirubin\n(mg/dL)", "name": "Bilirubin_total", "default": 0.8},
-    {"raw": "Platelets\n(×10³/µL)", "name": "Platelets", "default": 200.0},
-    {"raw": "Glucose\n(mg/dL)", "name": "Glucose", "default": 100.0},
-    {"raw": "Lactate\n(mmol/L)", "name": "Lactate", "default": 1.2},
-    {"raw": "pH", "name": "pH", "default": 7.4},
-    {"raw": "PaCO₂\n(mmHg)", "name": "PaCO2", "default": 40.0},
-    {"raw": "BUN\n(mg/dL)", "name": "BUN", "default": 15.0},
-    {"raw": "Hgb\n(g/dL)", "name": "Hgb", "default": 12.0},
-    {"raw": "PTT\n(sec)", "name": "PTT", "default": 30.0},
-    {"raw": "HCO₃\n(mEq/L)", "name": "HCO3", "default": 24.0}
-]
+# Data loading, feature definitions and mode switching all live in dataset.py.
+# Re-exported here so existing imports from evaluation keep working.
+from dataset import (
+    features_info,
+    feature_raws,
+    feature_names,
+    raw_to_clean,
+    load_full_frame,
+    describe_source,
+    DATASET_MODE,
+    EXCEL_PATH as excel_path,
+)
 
-feature_raws = [f["raw"] for f in features_info]
-feature_names = [f["name"] for f in features_info]
-raw_to_clean = {f["raw"]: f["name"] for f in features_info}
-
-# Global Config
-DATASET_MODE = "sample"  # sample or full
+# LightGBM hyperparameters. Built per-call so the model seed is always explicit
+# and never inherited from a previous training run.
+def make_lgb_params(seed):
+    return {
+        "objective": "binary",
+        "metric": "binary_logloss",
+        "boosting_type": "gbdt",
+        "learning_rate": 0.05,
+        "num_leaves": 31,
+        "max_depth": 6,
+        "feature_fraction": 0.8,
+        "verbose": -1,
+        "seed": seed
+    }
 
 # 1. Preprocessing and Imputation with Missingness Indicator Flags
 def preprocess_and_impute(df_raw):
+    """
+    Takes a canonical frame from dataset.load_full_frame() (clean column names)
+    and returns it imputed, with one binary <feature>_nan flag per feature.
+    """
     print("Preprocessing and imputing data...")
-    df = df_raw.copy()
-    
+    # Guarantee chronological order within each patient before forward-filling,
+    # so the ffill can never pull a value backwards in time.
+    df = df_raw.sort_values(["Patient ID", "ICULOS"], kind="stable").copy()
+
     # Calculate % missingness pre-imputation
     missingness = {}
-    for f in features_info:
-        raw_col = f["raw"]
-        clean_col = f["name"]
-        pct_missing = float(df[raw_col].isna().mean() * 100.0)
-        missingness[clean_col] = {
-            "percent_missing": pct_missing,
+    for name in feature_names:
+        missingness[name] = {
+            "percent_missing": float(df[name].isna().mean() * 100.0),
             "imputation_method": "patient-level forward-fill, then dataset-level median fallback"
         }
-    
+
+    # Missingness flags reflect the raw observation, before any filling
+    flags = {f"{name}_nan": df[name].isna().astype("int8") for name in feature_names}
+
     # Forward-fill within patient timelines
     print("Performing forward-fill within patient timelines...")
-    df_imputed = df.groupby("Patient ID").ffill()
-    
-    # Restore non-forward-filled columns
-    df_imputed["Patient ID"] = df["Patient ID"]
-    df_imputed["Dataset"] = df["Dataset"]
-    df_imputed["Sepsis\nLabel"] = df["Sepsis\nLabel"]
-    
-    # For any remaining gaps, use median computed from training data
+    df_imputed = df.copy()
+    df_imputed[feature_names] = df.groupby("Patient ID")[feature_names].ffill()
+
+    # For any remaining gaps, fall back to the dataset-level median
     medians = {}
     for f in features_info:
-        raw_col = f["raw"]
-        clean_col = f["name"]
-        
-        # Calculate median of non-missing values
-        med_val = float(df_imputed[raw_col].median())
+        name = f["name"]
+        med_val = float(df_imputed[name].median())
         if pd.isna(med_val):
             med_val = f["default"]
-        medians[clean_col] = med_val
-        
-        # Create binary missingness flag before final median imputation
-        df_imputed[f"{clean_col}_nan"] = df_raw[raw_col].isna().astype(int)
-        
-        # Fill remaining missing values with median
-        df_imputed[raw_col] = df_imputed[raw_col].fillna(med_val)
-        
-    # Rename columns to clean names
-    df_imputed.rename(columns=raw_to_clean, inplace=True)
-    df_imputed.rename(columns={"Sepsis\nLabel": "SepsisLabel"}, inplace=True)
-        
+        medians[name] = med_val
+        df_imputed[name] = df_imputed[name].fillna(med_val)
+
+    # Attach all flag columns in one concat rather than 22 inserts
+    df_imputed = pd.concat([df_imputed, pd.DataFrame(flags, index=df_imputed.index)], axis=1)
+
     return df_imputed, missingness, medians
 
 # 2. Simplified Clinical Baselines
 def compute_simplified_baselines(df):
     print("Computing simplified clinical baselines (qSOFA & NEWS2)...")
     
+    # Fully vectorised: the previous df.iterrows() implementation cost minutes per
+    # million rows. NaN contributes 0 points in every band, matching the original
+    # `if pd.notna(...)` guards.
+    def _band(series, bounds, points):
+        """points[i] where series <= bounds[i]; final `points[-1]` is the else-branch."""
+        conditions = [series <= b for b in bounds]
+        return np.select(conditions, points[:-1], default=points[-1]) * series.notna().to_numpy()
+
+    resp = df["Resp"]
+    sbp = df["SBP"]
+    o2 = df["O2Sat"]
+    temp = df["Temp"]
+    hr = df["HR"]
+
     # Simplified qSOFA (s-qSOFA)
     # RR >= 22 (1 pt), SBP <= 100 (1 pt)
     # GCS/Altered mental status is omitted
-    qsofa_scores = []
-    for _, row in df.iterrows():
-        resp = row["Resp"]
-        sbp = row["SBP"]
-        score = 0
-        if pd.notna(resp) and resp >= 22:
-            score += 1
-        if pd.notna(sbp) and sbp <= 100:
-            score += 1
-        qsofa_scores.append(score)
-    df["s_qSOFA"] = qsofa_scores
-    
+    df["s_qSOFA"] = (
+        (resp >= 22).fillna(False).astype("int8") + (sbp <= 100).fillna(False).astype("int8")
+    )
+
     # Simplified NEWS2
     # RR: <=8 (3), 9-11 (1), 12-20 (0), 21-24 (1), >=25 (3)
     # O2Sat: <=91 (3), 92-93 (2), 94-95 (1), >=96 (0)
@@ -134,75 +119,31 @@ def compute_simplified_baselines(df):
     # SBP: <=90 (3), 91-100 (2), 101-110 (1), 111-219 (0), >=220 (3)
     # HR: <=40 (3), 41-50 (1), 51-90 (0), 91-110 (1), 111-130 (2), >=131 (3)
     # AVPU (consciousness) and Supplemental Oxygen are omitted
-    news2_scores = []
-    for _, row in df.iterrows():
-        score = 0
-        
-        # RR
-        rr = row["Resp"]
-        if pd.notna(rr):
-            if rr <= 8: score += 3
-            elif rr <= 11: score += 1
-            elif rr <= 20: score += 0
-            elif rr <= 24: score += 1
-            else: score += 3
-            
-        # O2Sat
-        o2 = row["O2Sat"]
-        if pd.notna(o2):
-            if o2 <= 91: score += 3
-            elif o2 <= 93: score += 2
-            elif o2 <= 95: score += 1
-            else: score += 0
-            
-        # Temp
-        temp = row["Temp"]
-        if pd.notna(temp):
-            if temp <= 35.0: score += 3
-            elif temp <= 36.0: score += 1
-            elif temp <= 38.0: score += 0
-            elif temp <= 39.0: score += 1
-            else: score += 2
-            
-        # SBP
-        sbp = row["SBP"]
-        if pd.notna(sbp):
-            if sbp <= 90: score += 3
-            elif sbp <= 100: score += 2
-            elif sbp <= 110: score += 1
-            elif sbp <= 219: score += 0
-            else: score += 3
-            
-        # HR
-        hr = row["HR"]
-        if pd.notna(hr):
-            if hr <= 40: score += 3
-            elif hr <= 50: score += 1
-            elif hr <= 90: score += 0
-            elif hr <= 110: score += 1
-            elif hr <= 130: score += 2
-            else: score += 3
-            
-        news2_scores.append(score)
-    df["s_NEWS2"] = news2_scores
-    
+    df["s_NEWS2"] = (
+        _band(resp, [8, 11, 20, 24], [3, 1, 0, 1, 3])
+        + _band(o2, [91, 93, 95], [3, 2, 1, 0])
+        + _band(temp, [35.0, 36.0, 38.0, 39.0], [3, 1, 0, 1, 2])
+        + _band(sbp, [90, 100, 110, 219], [3, 2, 1, 0, 3])
+        + _band(hr, [40, 50, 90, 110, 130], [3, 1, 0, 1, 2, 3])
+    ).astype("int16")
+
     return df
 
 # 3. Label Leakage Audit
 def leakage_audit(df_raw):
     print("Running Label Leakage Audit...")
     
-    # Define SOFA-related features in our dataset
-    sofa_features = ["Platelets\n(×10³/µL)", "Bilirubin\n(mg/dL)", "Creatinine\n(mg/dL)", "MAP\n(mmHg)", "Resp\n(/min)", "O₂ Sat\n(%)"]
-    target_col = "Sepsis\nLabel"
-    
+    # Define SOFA-related features in our dataset (canonical names)
+    sofa_features = ["Platelets", "Bilirubin_total", "Creatinine", "MAP", "Resp", "O2Sat"]
+    target_col = "SepsisLabel"
+
     audit_results = {}
-    
+
     # Calculate correlations at current time (t=0) and lagged time (t=-6 hours)
     # Sepsis Label is patient-hourly. Shift the target column backward to align with prior features.
     for col in sofa_features:
-        clean_name = raw_to_clean[col]
-        
+        clean_name = col
+
         # Current correlation (t=0)
         valid_idx_0 = df_raw[col].notna() & df_raw[target_col].notna()
         if valid_idx_0.sum() > 10:
@@ -251,8 +192,10 @@ def leakage_audit(df_raw):
 def stratified_patient_split(df, seed):
     # Find patient labels: ever got sepsis (1) or never (0)
     patient_labels = df.groupby("Patient ID")["SepsisLabel"].max()
-    patients = patient_labels.index.values
-    labels = patient_labels.values
+    # Force plain numpy arrays: with pyarrow installed, pandas 3 backs string
+    # columns with ArrowStringArray, which sklearn's splitter cannot index.
+    patients = np.asarray(patient_labels.index, dtype=object)
+    labels = np.asarray(patient_labels, dtype=np.int64)
     
     # Stratified split on patient level
     from sklearn.model_selection import train_test_split
@@ -271,8 +214,11 @@ def run_evaluation_pipeline():
     from sklearn.metrics import roc_auc_score, average_precision_score, brier_score_loss, confusion_matrix
     
     print("\n--- Starting Stratified Multi-Seed Evaluation ---")
-    df_raw = pd.read_excel(excel_path, sheet_name="Combined_Data", header=1)
-    
+    source = describe_source()
+    print(f"Dataset mode: {source['dataset_mode']} ({source['sample_label']})")
+    df_raw = load_full_frame()
+    print(f"Loaded {len(df_raw):,} rows / {df_raw['Patient ID'].nunique():,} patients.")
+
     # Preprocess
     df_processed, missingness_log, medians = preprocess_and_impute(df_raw)
     df_processed = compute_simplified_baselines(df_processed)
@@ -298,18 +244,7 @@ def run_evaluation_pipeline():
         
         # Train LightGBM Model
         train_ds = lgb.Dataset(X_tr, label=y_tr)
-        lgb_params = {
-            "objective": "binary",
-            "metric": "binary_logloss",
-            "boosting_type": "gbdt",
-            "learning_rate": 0.05,
-            "num_leaves": 31,
-            "max_depth": 6,
-            "feature_fraction": 0.8,
-            "verbose": -1,
-            "seed": seed
-        }
-        model = lgb.train(lgb_params, train_ds, num_boost_round=150)
+        model = lgb.train(make_lgb_params(seed), train_ds, num_boost_round=150)
         
         # Predictions
         y_pred = model.predict(X_te)
@@ -356,7 +291,10 @@ def run_evaluation_pipeline():
     y_te = df_test["SepsisLabel"]
     
     train_ds = lgb.Dataset(X_tr, label=y_tr)
-    primary_model = lgb.train(lgb_params, train_ds, num_boost_round=150)
+    # Model seed is tied to the primary split seed rather than inherited from
+    # the last multi-seed loop iteration.
+    primary_lgb_params = make_lgb_params(primary_seed)
+    primary_model = lgb.train(primary_lgb_params, train_ds, num_boost_round=150)
     
     # Predictions
     y_pred = primary_model.predict(X_te)
@@ -371,7 +309,12 @@ def run_evaluation_pipeline():
     model_auroc = roc_auc_score(y_te, y_pred)
     model_auprc = average_precision_score(y_te, y_pred)
     model_brier = brier_score_loss(y_te, y_pred)
-    
+
+    # Sensitivity/Specificity at threshold 0.3 on the primary split
+    tn_p, fp_p, fn_p, tp_p = confusion_matrix(y_te, (y_pred >= 0.3).astype(int)).ravel()
+    primary_sens = float(tp_p / (tp_p + fn_p)) if (tp_p + fn_p) > 0 else 0.0
+    primary_spec = float(tn_p / (tn_p + fp_p)) if (tn_p + fp_p) > 0 else 0.0
+
     qsofa_auroc = roc_auc_score(y_te, y_qsofa)
     qsofa_auprc = average_precision_score(y_te, y_qsofa)
     
@@ -577,14 +520,18 @@ def run_evaluation_pipeline():
     # Build final metrics dict
     metrics_summary = {
         "metadata": {
-            "dataset_mode": DATASET_MODE,
-            "sample_label": "Sample Data (n=10,000)" if DATASET_MODE == "sample" else "Full Dataset (n=421,034)",
+            **source,
+            "total_rows": int(len(df_raw)),
+            "total_patients": int(df_raw["Patient ID"].nunique()),
+            "ever_sepsis_patients": int(df_raw.groupby("Patient ID")["SepsisLabel"].max().sum()),
             "warning": "Unpaired CI width compared against paired CI width is invalid. Paired bootstrap active.",
             "simplified_qsofa_threshold": "Simplified qSOFA >= 2",
             "simplified_qsofa_citation": "Seymour et al. 2016 (JAMA)",
             "simplified_news2_threshold": "Simplified NEWS2 >= 5",
             "simplified_news2_citation": "Royal College of Physicians 2017 NEWS2",
             "primary_seed": primary_seed,
+            "split_seed": primary_seed,
+            "model_seed": primary_lgb_params["seed"],
             "train_size": len(df_train),
             "test_size": len(df_test)
         },
@@ -595,8 +542,8 @@ def run_evaluation_pipeline():
             "auprc_95_ci": ci_model_auprc,
             "brier_score": float(model_brier),
             "brier_95_ci": ci_model_brier,
-            "sensitivity_at_0.3": float(sens),
-            "specificity_at_0.3": float(spec)
+            "sensitivity_at_0.3": primary_sens,
+            "specificity_at_0.3": primary_spec
         },
         "baseline_comparison": {
             "qsofa": {
@@ -633,7 +580,7 @@ def run_evaluation_pipeline():
     
     # 9. Reproducibility Configuration
     run_config = {
-        "dataset_mode": DATASET_MODE,
+        **source,
         "train_patients_count": int(df_train["Patient ID"].nunique()),
         "test_patients_count": int(df_test["Patient ID"].nunique()),
         "train_rows_count": len(df_train),
@@ -642,7 +589,9 @@ def run_evaluation_pipeline():
         "feature_list": features_columns,
         "missingness_rates": missingness_log,
         "imputation_strategy": "Patient-level forward-fill, followed by median fallback, with missingness-indicator flags",
-        "hyperparameters": lgb_params
+        "split_seed": primary_seed,
+        "model_seed": primary_lgb_params["seed"],
+        "hyperparameters": primary_lgb_params
     }
     
     with open(run_config_path, "w") as f:
