@@ -82,11 +82,8 @@ to the PhysioNet PSV column names, so no renaming is needed in `full` mode.
 **Switching modes does not change `sample` results.** The refactor was verified to
 reproduce all 65 numeric fields in `metrics_summary.json` bit-for-bit.
 
-| Environment variable | Default | Purpose |
-|---|---|---|
-| `SEPSISGUARD_DATASET_MODE` | `sample` | `sample` or `full` |
-| `SEPSISGUARD_PSV_ROOT` | `data/physionet2019` | Where the extracted PSV set directories live |
-| `SEPSISGUARD_PATIENT_LIST_LIMIT` | `1000` | Max patient IDs pushed to the browser at once |
+Both `SEPSISGUARD_DATASET_MODE` and `SEPSISGUARD_PSV_ROOT` are listed with every other
+setting under [Environment Variables](#-environment-variables-all-optional).
 
 ### Expected result when you scale up
 
@@ -179,51 +176,119 @@ SepsisGuard/
 ├── session_logs.jsonl       # Generated: anonymized usability study events
 ├── latency_log.jsonl        # Generated: end-to-end inference latency samples
 ├── requirements.txt         # Project Python dependencies
-├── .gitignore               # Git ignore rules for logs and cache
+├── .gitignore               # Git ignore rules for venvs, logs and caches
+├── .gitattributes           # Line-ending normalisation & binary/vendored asset rules
 └── README.md                # Project documentation
 ```
+
+Generated files (`*.json`, `*.jsonl`, `data/_full_corpus_cache.parquet`) are produced
+by running the pipeline. The three JSON summaries are committed so the dashboard has
+metrics to display on a fresh clone without a full evaluation run first; the `.jsonl`
+logs and the Parquet cache are git-ignored.
 
 ---
 
 ## 🚀 Quickstart Guide
 
 ### 1. Prerequisites
-- Python 3.10 or higher installed.
-- Git installed.
+- **Python 3.10 or higher** (developed against 3.13).
+- **Git**.
+- No internet connection is required after install — fonts and icons are vendored locally.
 
 ### 2. Installation
 ```bash
 git clone https://github.com/vb-ops/SepsisGuard.git
 cd SepsisGuard
+```
 
-# Create and activate virtual environment (optional but recommended)
+Create and activate a virtual environment (recommended — the app pins several
+scientific packages):
+
+```bash
 python -m venv .venv
-# On Windows:
-.venv\Scripts\activate
-# On Linux/macOS:
-source .venv/bin/activate
+```
 
-# Install requirements
+```bash
+# Windows (PowerShell)
+.venv\Scripts\Activate.ps1
+```
+
+```bash
+# Linux / macOS
+source .venv/bin/activate
+```
+
+Then install dependencies:
+
+```bash
 pip install -r requirements.txt
 ```
 
-### 3. Running in VS Code
+> **Install into the virtual environment, not your system Python.** A package
+> installed globally will not be visible to the app. If in doubt, use
+> `python -m pip install -r requirements.txt` with the venv active, and confirm with
+> the verification step below.
+
+### 3. Verify the install
+
+```bash
+python -c "import fastapi, uvicorn, lightgbm, pandas, numpy, scipy, sklearn, openpyxl, pyarrow, openai, pydantic; print('all dependencies OK')"
+```
+
+Then confirm the dataset loads and reports the expected shape:
+
+```bash
+python dataset.py
+```
+
+Expected output for the bundled sample:
+
+```
+rows      : 10,000
+patients  : 232
+positives : 714 rows
+ever-sepsis patients: 30
+```
+
+### 4. Running in VS Code
 1. Open the repository folder in **VS Code**: `code .`
 2. Press **`F5`** and select **`Python: SepsisGuard Server (FastAPI)`**.
 3. Navigate to **`http://127.0.0.1:8000`**.
 
-### 4. Running from Command Line
+### 5. Running from Command Line
 ```bash
 python app.py
 ```
 
-The server trains the primary LightGBM model in memory on startup (~15 s), then serves the dashboard. To regenerate the statistical JSON summaries:
+On startup the server trains the primary LightGBM model in memory (**~15 seconds** —
+the dashboard is not reachable until this finishes). Watch for:
+
+```
+Primary model initialized successfully!
+232 patients available.
+Starting Sepsis Web Server on http://127.0.0.1:8000...
+```
+
+If `metrics_summary.json` or `run_config.json` are missing, the full evaluation
+pipeline runs first, which takes considerably longer. To regenerate the statistical
+summaries deliberately:
 
 ```bash
 python evaluation.py
 ```
 
-### 5. API Endpoints
+### 6. Troubleshooting
+
+| Symptom | Cause & fix |
+|---|---|
+| `Address already in use` / port 8000 busy | A previous server is still running. `app.py` hardcodes port 8000 — stop the old process, or edit the `uvicorn.run(...)` call at the bottom of `app.py`. |
+| CSS or JS changes don't appear in the browser | The browser cached the old file. Bump the `?v=` version tag on the `style.css` / `client.js` `<link>`/`<script>` tags in `static/index.html`, or hard-reload (`Ctrl+Shift+R`). |
+| Icons render as blank boxes | An icon class was used that isn't in the vendored **solid** family. See `static/vendor/README.md` — adding a `fa-regular` or `fa-brands` icon requires vendoring that family too. |
+| `TypeError: only integer scalar arrays can be converted to a scalar index` | A pandas/pyarrow interaction. Ensure you are on the pinned dependency set; `evaluation.py` already forces plain NumPy arrays in the patient splitter. |
+| `FileNotFoundError` mentioning PSV set directories | `SEPSISGUARD_DATASET_MODE=full` is set but the corpus isn't extracted. See *Scaling up to the full corpus* above, or unset the variable to fall back to the sample. |
+| Dashboard loads but the patient dropdown is empty | The WebSocket didn't connect. Check the footer status indicator and the server log for `Static WebSocket client connected.` |
+
+### 7. API Endpoints
 
 | Endpoint | Description |
 |---|---|
@@ -239,18 +304,134 @@ python evaluation.py
 
 ---
 
-## 🔑 Environment Variables (Optional)
+## 🖥️ Using the Dashboard
 
-SepsisGuard ships with an offline rule-based advisor fallback that works with no configuration. To enable generative AI consultation via OpenAI or a local LLM (e.g. Ollama):
+### Selecting a patient
+
+Type into **Find Patient** to filter by ID (e.g. `B_p0002`) and the list narrows as
+you type; press `Enter` to select when one match remains. Filtering happens
+**server-side**, so it works unchanged against the ~40,336-patient full corpus, where
+sending every ID to the browser would stall it. The hint below the field shows the
+match count, and warns when results are capped (`Showing 1,000 of 40,336 — refine the
+filter`).
+
+Selecting a patient loads their full ICU timeline with a risk prediction precomputed
+for every hour. Drag the **ICU Stay Timeline** slider (or use `←`/`→`) to scrub
+through the stay.
+
+### Reading the risk panel
+
+| Element | Meaning |
+|---|---|
+| **Sepsis Risk gauge** | Model probability for the currently displayed hour. |
+| **Decision Certainty** | How far the score sits from a 50/50 call. **Not** a statistical confidence interval, and unrelated to the bootstrapped CIs in the metrics table. |
+| **Data Completeness** | Share of this hour's 22 features that are real measurements rather than forward-filled or median-imputed. Low completeness means the prediction rests on carried-forward values. |
+| **Clinical Scoring Comparisons** | Simplified qSOFA and NEWS2 for the same hour, plus the ground-truth label, so the model can be judged against bedside scores directly. |
+| **SHAP Feature Attributions** | Per-prediction attribution — red drives risk up, blue/green drives it down. Recomputed for every hour and every What-If change. |
+
+### What-If simulation
+
+Edit any value in the centre column's clinical variable form and the risk, certainty,
+completeness, SHAP attributions and alerts all recompute against the modified vector.
+This is a counterfactual probe of the model, not a record edit — nothing is written
+back to the dataset.
+
+### Simulated live replay
+
+Pick a **Playback Rate** (1x / 10x / 60x) and press **Start Replay** (or `Space`).
+The server streams the patient's timeline hour by hour, imputing **causally only** —
+each hour sees carried-forward past observations and never future ones. Alarm state
+appears in the left banner, and end-to-end inference latency is logged per step.
+
+### Study Info panel
+
+Opened with the header button or `?`. Everything in it is rendered live from the API
+rather than transcribed, so it can never drift from the model actually running:
+
+- **Metrics table** — AUROC/AUPRC/Brier with CIs, and for each baseline the AUROC
+  difference CI plus an explicit *significant* / *no significant difference* verdict.
+- **Subgroup disclosures** — any group with fewer than 20 positive cases is flagged underpowered.
+- **Alarm fatigue evidence** — one click replays every patient-hour through the
+  suppression logic and reports raw vs. suppressed alarm counts and false-alarm rates.
+- **Label leakage audit** — SOFA-component correlations at t=0 vs. t−6 with a risk rating.
+- **Inference latency** — mean / p50 / p95 / p99 over all recorded runs.
+- **Session export** — download this session's anonymized interaction events (or all
+  sessions) as JSON for usability analysis.
+
+### Usability study mode
+
+The **Interface Layout Mode** toggle switches between the 3-column HCI layout and a
+flat 1-column baseline for counterbalanced same-task testing. Assignment order is
+randomised per session, and every interaction — layout switches, timeline navigation,
+protocol orders, dismissals with justification — is timestamped to `session_logs.jsonl`
+with no participant-identifying fields.
+
+### Keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| `/` | Focus the patient filter |
+| `Space` | Start / pause replay |
+| `←` `→` | Step the timeline back / forward |
+| `L` | Toggle 3-column / 1-column layout |
+| `M` | Mute / unmute voice readback |
+| `?` | Open the Study Info panel |
+| `Esc` | Close any open dialog |
+
+Shortcuts are suppressed while typing in a field, so they never interfere with data
+entry. Dialogs trap `Tab` focus and return focus to their trigger on close, alert
+status is exposed as an ARIA live region, and `prefers-reduced-motion` is honoured.
+
+---
+
+## 🔑 Environment Variables (all optional)
+
+Every variable has a working default — SepsisGuard runs with none of them set.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SEPSISGUARD_DATASET_MODE` | `sample` | `sample` (bundled Excel extract) or `full` (PhysioNet PSV corpus) |
+| `SEPSISGUARD_PSV_ROOT` | `data/physionet2019` | Where the extracted PSV set directories live |
+| `SEPSISGUARD_PATIENT_LIST_LIMIT` | `1000` | Max patient IDs pushed to the browser in one message |
+| `OPENAI_API_KEY` | *(unset)* | Enables the generative AI advisor via the OpenAI API |
+| `LLM_BASE_URL` | *(unset)* | Point the advisor at a local/OpenAI-compatible endpoint instead |
+| `LLM_MODEL` | `gpt-4o-mini` | Model name passed to whichever endpoint is configured |
+
+### AI Clinical Advisor
+
+The advisor ships with a **rule-based offline fallback** that needs no key and no
+network — it inspects lactate, oxygenation, temperature, white cells, creatinine and
+MAP, and returns a Surviving Sepsis-aligned assessment. Set credentials only if you
+want generative output instead:
 
 ```bash
-# For OpenAI API:
-set OPENAI_API_KEY=your_openai_api_key_here
+# OpenAI API
+export OPENAI_API_KEY=your_openai_api_key_here
 
-# For Local Ollama / Custom Endpoint:
-set LLM_BASE_URL=http://localhost:11434/v1
-set LLM_MODEL=qwen2.5
+# Or a local endpoint (e.g. Ollama)
+export LLM_BASE_URL=http://localhost:11434/v1
+export LLM_MODEL=qwen2.5
 ```
+
+On Windows PowerShell use `$env:OPENAI_API_KEY = "..."` instead of `export`.
+
+---
+
+## 🛠️ Front-End Development Notes
+
+- **Cache busting**: `static/index.html` references `style.css?v=N` and `client.js?v=N`.
+  **Bump `N` whenever you edit either file** — browsers otherwise serve the stale copy,
+  which looks exactly like your change silently failing.
+- **Vendored assets**: `static/vendor/` holds Outfit and Font Awesome Solid. Do not edit
+  those files by hand; `static/vendor/README.md` documents provenance, licences and
+  refresh commands. Only the **solid** icon family is bundled — using a `fa-regular` or
+  `fa-brands` class will render blank until that family is vendored too.
+- **No external hosts**: the dashboard must keep working air-gapped. Avoid adding CDN
+  `<link>`/`<script>` tags; vendor the asset instead.
+- **Line endings**: `.gitattributes` pins text files to LF in the repository. Note that
+  `evaluation.py` writes its JSON summaries with platform line endings, so a freshly
+  regenerated `metrics_summary.json` may show CRLF locally on Windows — git normalises
+  it on commit.
 
 ---
 
