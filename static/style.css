@@ -1368,3 +1368,252 @@ body {
 .text-red {
     color: #ff7b72 !important;
 }
+
+/* ============================================================
+   Interface polish: patient filter, toasts, evidence panels,
+   accessibility affordances
+   ============================================================ */
+
+/* --- Patient picker with filter --- */
+.patient-picker {
+    display: flex;
+    gap: 0.4rem;
+    align-items: center;
+}
+
+.patient-search-input {
+    width: 130px;
+    padding: 0.4rem 0.6rem;
+    background: rgba(13, 17, 23, 0.85);
+    border: 1px solid rgba(240, 246, 252, 0.12);
+    border-radius: 6px;
+    color: #c9d1d9;
+    font-family: inherit;
+    font-size: 0.8rem;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.patient-search-input::placeholder { color: #6e7681; }
+
+.patient-search-input:focus {
+    outline: none;
+    border-color: #1f6feb;
+    box-shadow: 0 0 0 3px rgba(31, 111, 235, 0.25);
+}
+
+.patient-count-hint {
+    display: block;
+    margin-top: 0.25rem;
+    font-size: 0.68rem;
+    color: #8b949e;
+    letter-spacing: 0.01em;
+}
+
+.patient-count-hint.hint-empty { color: #f0883e; }
+
+/* Full-corpus provenance badge reads differently from the sample badge */
+.academic-badge.badge-full-corpus {
+    border-color: rgba(86, 211, 100, 0.4);
+    color: #56d364;
+}
+
+/* --- Toast notifications --- */
+.toast-container {
+    position: fixed;
+    bottom: 1.25rem;
+    right: 1.25rem;
+    z-index: 4000;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    pointer-events: none;
+    max-width: min(360px, calc(100vw - 2.5rem));
+}
+
+.toast {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.7rem 0.85rem;
+    border-radius: 8px;
+    background: rgba(22, 27, 34, 0.97);
+    border: 1px solid rgba(240, 246, 252, 0.12);
+    border-left: 3px solid #1f6feb;
+    color: #c9d1d9;
+    font-size: 0.82rem;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+    pointer-events: auto;
+    opacity: 0;
+    transform: translateX(14px);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.toast-visible { opacity: 1; transform: translateX(0); }
+.toast-leaving { opacity: 0; transform: translateX(14px); }
+
+.toast-success { border-left-color: #56d364; }
+.toast-success > i { color: #56d364; }
+.toast-info    { border-left-color: #58a6ff; }
+.toast-info > i { color: #58a6ff; }
+.toast-warning { border-left-color: #f0883e; }
+.toast-warning > i { color: #f0883e; }
+.toast-error   { border-left-color: #f85149; }
+.toast-error > i { color: #f85149; }
+
+.toast-message { flex: 1; line-height: 1.35; }
+
+.toast-close {
+    background: none;
+    border: none;
+    color: #8b949e;
+    font-size: 1.15rem;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 0.15rem;
+    transition: color 0.15s ease;
+}
+
+.toast-close:hover { color: #c9d1d9; }
+
+/* --- Evidence tiles (alarm suppression, latency) --- */
+.evidence-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    margin: 0.6rem 0 1rem 0;
+    align-items: center;
+}
+
+.evidence-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 118px;
+    padding: 0.6rem 0.75rem;
+    background: rgba(13, 17, 23, 0.6);
+    border: 1px solid rgba(240, 246, 252, 0.09);
+    border-radius: 8px;
+}
+
+.evidence-tile strong { font-size: 1.0rem; color: #e6edf3; }
+
+.evidence-tile.evidence-good {
+    border-color: rgba(86, 211, 100, 0.35);
+    background: rgba(86, 211, 100, 0.07);
+}
+
+.evidence-tile.evidence-good strong { color: #56d364; }
+
+.evidence-label {
+    font-size: 0.68rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #8b949e;
+}
+
+.evidence-loading {
+    font-size: 0.8rem;
+    color: #8b949e;
+    font-style: italic;
+}
+
+/* --- Statistical significance + leakage chips --- */
+.ci-subtext { font-size: 0.7rem; color: #8b949e; }
+
+.sig-badge {
+    display: inline-block;
+    margin-top: 0.2rem;
+    padding: 0.1rem 0.4rem;
+    border-radius: 4px;
+    font-size: 0.65rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.sig-yes  { background: rgba(86, 211, 100, 0.15); color: #56d364; }
+.sig-none { background: rgba(240, 136, 62, 0.15); color: #f0883e; }
+
+.risk-chip {
+    display: inline-block;
+    padding: 0.12rem 0.45rem;
+    border-radius: 4px;
+    font-size: 0.68rem;
+    font-weight: 600;
+}
+
+.risk-low    { background: rgba(86, 211, 100, 0.15); color: #56d364; }
+.risk-medium { background: rgba(240, 136, 62, 0.15); color: #f0883e; }
+.risk-high   { background: rgba(248, 81, 73, 0.18); color: #f85149; }
+
+/* --- Session export row --- */
+.session-export-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+    margin: 0.6rem 0 1rem 0;
+}
+
+.session-id-chip {
+    padding: 0.35rem 0.6rem;
+    background: rgba(13, 17, 23, 0.6);
+    border: 1px solid rgba(240, 246, 252, 0.09);
+    border-radius: 6px;
+    font-size: 0.75rem;
+    color: #8b949e;
+}
+
+.session-id-chip strong { color: #58a6ff; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+
+/* --- Keyboard shortcut reference --- */
+.shortcuts-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 0.4rem 1rem;
+    margin: 0.6rem 0 0.5rem 0;
+}
+
+.shortcut-row {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.78rem;
+    color: #8b949e;
+}
+
+kbd {
+    display: inline-block;
+    min-width: 1.5rem;
+    padding: 0.12rem 0.4rem;
+    background: rgba(13, 17, 23, 0.9);
+    border: 1px solid rgba(240, 246, 252, 0.18);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+    font-size: 0.72rem;
+    color: #e6edf3;
+    text-align: center;
+}
+
+/* --- Visible focus for keyboard users --- */
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+    outline: 2px solid #58a6ff;
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+
+/* --- Respect reduced-motion preferences --- */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}

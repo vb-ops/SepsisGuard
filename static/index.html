@@ -4,11 +4,19 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SepsisGuard | Clinician Decision Support System</title>
-    <!-- Google Fonts: Outfit -->
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <!-- FontAwesome icons -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="stylesheet" href="style.css">
+    <!-- Fonts and icons are vendored locally (static/vendor/) so the dashboard
+         renders correctly on an air-gapped or offline ICU machine. No external
+         hosts are contacted at runtime. See static/vendor/README.md. -->
+    <!-- Google Fonts: Outfit (variable, weights 300–700) -->
+    <link rel="preload" href="vendor/fonts/QGYvz_MVcBeNP4NJtEtq.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="vendor/outfit.css?v=6">
+    <!-- Font Awesome Free 6.4.0 — solid style only (the only family this UI uses) -->
+    <link rel="preload" href="vendor/webfonts/fa-solid-900.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="vendor/fontawesome.min.css?v=6">
+    <link rel="stylesheet" href="vendor/solid.min.css?v=6">
+    <!-- ?v= is a cache-busting version tag: bump it whenever style.css or
+         client.js change, otherwise browsers keep serving the stale copy. -->
+    <link rel="stylesheet" href="style.css?v=6">
 </head>
 <body class="layout-3col">
     <div class="glass-bg-layer"></div>
@@ -16,8 +24,8 @@
         
         <!-- Persistent Academic Disclosures & Banners -->
         <div class="academic-banners-bar">
-            <div id="sample-data-badge" class="academic-badge tooltip" data-tooltip="Trained/evaluated on retrospective 10,000-row PhysioNet sample">
-                <i class="fa-solid fa-database"></i> Sample Data (n=10,000)
+            <div id="sample-data-badge" class="academic-badge tooltip" data-tooltip="Loading dataset provenance…">
+                <i class="fa-solid fa-database"></i> <span id="sample-data-badge-text">Loading dataset…</span>
             </div>
             <div id="live-replay-badge" class="academic-badge badge-replay hidden">
                 <i class="fa-solid fa-circle-play blinking-dot"></i> Simulated Live Replay Active
@@ -42,12 +50,19 @@
             
             <div class="header-controls">
                 <div class="control-group">
-                    <label for="patient-select"><i class="fa-solid fa-user-injured"></i> Patient ID</label>
-                    <select id="patient-select" class="dropdown-control">
-                        <option value="" disabled selected>Select Patient...</option>
-                    </select>
+                    <label for="patient-search"><i class="fa-solid fa-magnifying-glass"></i> Find Patient</label>
+                    <div class="patient-picker">
+                        <input type="search" id="patient-search" class="input-control patient-search-input"
+                               placeholder="Filter by ID…" autocomplete="off"
+                               aria-label="Filter patient list by ID"
+                               aria-describedby="patient-count-hint">
+                        <select id="patient-select" class="dropdown-control" aria-label="Select patient">
+                            <option value="" disabled selected>Select Patient...</option>
+                        </select>
+                    </div>
+                    <span id="patient-count-hint" class="patient-count-hint" aria-live="polite">—</span>
                 </div>
-                
+
                 <div class="tts-master-control">
                     <button id="toggle-mute-btn" class="icon-btn tooltip" data-tooltip="Toggle Voice Readback">
                         <i id="mute-icon" class="fa-solid fa-volume-up"></i>
@@ -62,7 +77,7 @@
         <!-- Simulated Live Replay Playback Control Panel -->
         <div class="playback-control-panel card">
             <div class="playback-title">
-                <i class="fa-solid fa-play-pulse"></i>
+                <i class="fa-solid fa-circle-play"></i>
                 <span>Simulated Live Replay Control Panel</span>
             </div>
             <div class="playback-controls">
@@ -99,8 +114,9 @@
                 
                 <div class="card-body at-a-glance-body">
                     <!-- Overarching AI alert status -->
-                    <div id="alert-banner" class="alert-status-banner alert-normal">
-                        <i id="alert-banner-icon" class="fa-solid fa-circle-check"></i>
+                    <div id="alert-banner" class="alert-status-banner alert-normal"
+                         role="status" aria-live="assertive" aria-atomic="true">
+                        <i id="alert-banner-icon" class="fa-solid fa-circle-check" aria-hidden="true"></i>
                         <span id="alert-banner-text">STATUS: NORMAL</span>
                     </div>
 
@@ -158,7 +174,7 @@
                 <!-- Timeline History Slider -->
                 <div class="timeline-container">
                     <div class="timeline-header">
-                        <h3><i class="fa-solid fa-clock-history"></i> ICU Stay Timeline</h3>
+                        <h3><i class="fa-solid fa-clock-rotate-left"></i> ICU Stay Timeline</h3>
                         <span id="current-hour-display">Hour: 0</span>
                     </div>
                     <div class="slider-wrapper">
@@ -432,16 +448,17 @@
     </div>
 
     <!-- About / Limitations Modal -->
-    <div id="about-modal" class="modal-overlay hidden">
+    <div id="about-modal" class="modal-overlay hidden" role="dialog" aria-modal="true"
+         aria-labelledby="about-modal-title">
         <div class="modal-card">
             <div class="modal-header">
-                <h2><i class="fa-solid fa-circle-info"></i> Project Information & Study Disclosures</h2>
-                <button id="about-modal-close" class="close-btn">&times;</button>
+                <h2 id="about-modal-title"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> Project Information &amp; Study Disclosures</h2>
+                <button id="about-modal-close" class="close-btn" aria-label="Close study information">&times;</button>
             </div>
             <div class="modal-body">
                 <h3>1. Purpose & Limitation Notice</h3>
                 <p class="text-warning"><i class="fa-solid fa-triangle-exclamation"></i> <strong>NOTICE:</strong> This is a retrospective research prototype and has not been cleared for live clinical diagnostic deployment. All clinical decisions must be verified by the attending physician.</p>
-                <p>This decision support interface is designed for validation purposes, trained and evaluated on the **PhysioNet 2019 Sepsis Challenge** dataset (Combined Sets A & B). The current session runs in **Sample Mode (n=10,000)** for demonstrative speed.</p>
+                <p>This decision support interface is designed for validation purposes, trained and evaluated on the <strong>PhysioNet/CinC 2019 Sepsis Challenge</strong> dataset (Combined Sets A &amp; B). Current session: <strong id="modal-dataset-mode">loading…</strong></p>
                 
                 <h3>2. Implemented Baseline Citations</h3>
                 <ul>
@@ -450,7 +467,7 @@
                 </ul>
 
                 <h3>3. Alarm Fatigue Suppression</h3>
-                <p>ICU alarm fatigue is mitigated by suppressing transient risk spikes (temporary drops or noise). Alarms are only triggered if the Sepsis Risk (\(\ge 0.3\)) is sustained for **2 consecutive hours** or is accompanied by severe organ dysfunction indicators (Lactate \(\ge 2.0\) mmol/L and O₂ Saturation \(\le 90\%\)).</p>
+                <p>ICU alarm fatigue is mitigated by suppressing transient risk spikes (temporary drops or noise). Alarms are only triggered if the Sepsis Risk (≥ 0.3) is sustained for <strong>2 consecutive hours</strong>, or is accompanied by severe organ dysfunction indicators (Lactate &gt; 2.0 mmol/L <em>and</em> O₂ Saturation &lt; 90%).</p>
                 
                 <h3>4. Scientific Metrics & AUROC Comparison</h3>
                 <div class="metrics-comparison-table-wrapper">
@@ -476,6 +493,61 @@
                 <div id="modal-subgroup-grid" class="subgroup-grid">
                     <!-- Subgroup boxes loaded dynamically -->
                 </div>
+
+                <h3>6. Alarm Fatigue Suppression Evidence</h3>
+                <p>Retrospective replay of every patient-hour through the suppression logic, comparing raw threshold alarms against suppressed alarms.</p>
+                <div id="modal-alarm-evidence" class="evidence-grid">
+                    <button id="run-alarm-replay-btn" class="outline-btn compact-btn">
+                        <i class="fa-solid fa-play"></i> Run alarm-suppression replay
+                    </button>
+                </div>
+
+                <h3>7. Label Leakage Audit</h3>
+                <p>SOFA-component features are checked for target leakage by comparing their correlation with the sepsis label at the current hour (t=0) against a 6-hour lookahead (t−6). A large drop implies the feature mostly reflects the label rather than predicting it.</p>
+                <div class="metrics-comparison-table-wrapper">
+                    <table class="metrics-table">
+                        <thead>
+                            <tr>
+                                <th>Feature</th>
+                                <th>Corr @ t=0</th>
+                                <th>Corr @ t−6</th>
+                                <th>Δ</th>
+                                <th>Risk</th>
+                            </tr>
+                        </thead>
+                        <tbody id="modal-leakage-table-body">
+                            <tr><td colspan="5">Loading leakage audit…</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <h3>8. Inference Latency</h3>
+                <div id="modal-latency-grid" class="evidence-grid">
+                    <span class="evidence-loading">Loading latency statistics…</span>
+                </div>
+
+                <h3>9. Usability Study Session</h3>
+                <p>This session's anonymized interaction events can be exported for analysis. No patient-identifying or participant-identifying fields are recorded.</p>
+                <div class="session-export-row">
+                    <span class="session-id-chip">Session: <strong id="modal-session-id">—</strong></span>
+                    <button id="export-session-btn" class="outline-btn compact-btn">
+                        <i class="fa-solid fa-download"></i> Export this session (JSON)
+                    </button>
+                    <button id="export-all-btn" class="outline-btn compact-btn">
+                        <i class="fa-solid fa-download"></i> Export all sessions
+                    </button>
+                </div>
+
+                <h3>10. Keyboard Shortcuts</h3>
+                <div class="shortcuts-grid">
+                    <div class="shortcut-row"><kbd>/</kbd><span>Focus patient filter</span></div>
+                    <div class="shortcut-row"><kbd>Space</kbd><span>Start / pause replay</span></div>
+                    <div class="shortcut-row"><kbd>←</kbd> <kbd>→</kbd><span>Step timeline back / forward</span></div>
+                    <div class="shortcut-row"><kbd>L</kbd><span>Toggle 3-column / 1-column layout</span></div>
+                    <div class="shortcut-row"><kbd>M</kbd><span>Mute / unmute voice readback</span></div>
+                    <div class="shortcut-row"><kbd>?</kbd><span>Open this study info panel</span></div>
+                    <div class="shortcut-row"><kbd>Esc</kbd><span>Close any open dialog</span></div>
+                </div>
             </div>
             <div class="modal-footer">
                 <button id="about-modal-ok" class="primary-btn compact-btn">Acknowledge & Close</button>
@@ -484,11 +556,12 @@
     </div>
 
     <!-- Quick Action Orders Confirmation Modal -->
-    <div id="action-modal" class="modal-overlay hidden">
+    <div id="action-modal" class="modal-overlay hidden" role="dialog" aria-modal="true"
+         aria-labelledby="action-modal-title">
         <div class="modal-card action-modal-card">
             <div class="modal-header">
                 <h2 id="action-modal-title">Confirm Action</h2>
-                <button id="action-modal-close" class="close-btn">&times;</button>
+                <button id="action-modal-close" class="close-btn" aria-label="Close dialog">&times;</button>
             </div>
             <div class="modal-body" id="action-modal-body">
                 <!-- Action body dynamic -->
@@ -499,7 +572,10 @@
         </div>
     </div>
 
+    <!-- Toast notifications (replaces blocking window.alert) -->
+    <div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite"></div>
+
     <!-- JS Logic -->
-    <script src="client.js"></script>
+    <script src="client.js?v=6"></script>
 </body>
 </html>

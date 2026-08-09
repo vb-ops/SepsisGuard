@@ -7,20 +7,10 @@ import lightgbm as lgb
 
 # Portable Directory & Path Resolution
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-default_excel = os.path.join(BASE_DIR, "data", "PhysioNet2019_Combined_SetsAB.xlsx")
-fallback_excel = r"C:\Users\43611106\Documents\lastyrproj\PhysioNet2019_Combined_SetsAB.xlsx"
-
-if os.path.exists(default_excel):
-    excel_path = default_excel
-elif os.path.exists(fallback_excel):
-    excel_path = fallback_excel
-else:
-    excel_path = default_excel
-
 latency_log_path = os.path.join(BASE_DIR, "latency_log.jsonl")
 
-# Clean/raw features mapping
-from evaluation import features_info, feature_names, raw_to_clean
+# Feature definitions and dataset access
+from dataset import features_info, feature_names, raw_to_clean, load_patient
 
 class ReplayEngine:
     def __init__(self, patient_id, playback_speed=10, model=None, train_medians=None):
@@ -29,14 +19,11 @@ class ReplayEngine:
         self.model = model
         self.train_medians = train_medians or {f["name"]: f["default"] for f in features_info}
         
-        # Load patient records from Excel
+        # Load this patient's history only. In "full" mode this reads a single
+        # .psv file rather than pulling the whole corpus into memory.
         print(f"ReplayEngine: Loading history for patient {patient_id}...")
-        df_raw = pd.read_excel(excel_path, sheet_name="Combined_Data", header=1)
-        self.patient_rows = df_raw[df_raw["Patient ID"] == patient_id].sort_values(by="ICU LOS\n(hrs)")
-        
-        if len(self.patient_rows) == 0:
-            raise ValueError(f"Patient ID {patient_id} not found in the dataset.")
-            
+        self.patient_rows = load_patient(patient_id)
+
         self.total_hours = len(self.patient_rows)
         self.current_step = 0
         
@@ -72,7 +59,7 @@ class ReplayEngine:
         
         # Extract row
         row = self.patient_rows.iloc[self.current_step]
-        row_hour = float(row["ICU LOS\n(hrs)"])
+        row_hour = float(row["ICULOS"])
         
         # Causal-only assertion check: ensure no future timestamps are seen
         if self.max_timestamp_seen >= 0 and row_hour < self.max_timestamp_seen:
@@ -84,10 +71,9 @@ class ReplayEngine:
         missing_flags = {}
         
         for f in features_info:
-            raw_col = f["raw"]
             clean_name = f["name"]
-            raw_val = row[raw_col]
-            
+            raw_val = row[clean_name]
+
             if pd.notna(raw_val):
                 # Update rolling value (forward-fill)
                 self.rolling_values[clean_name] = float(raw_val)
@@ -195,6 +181,6 @@ class ReplayEngine:
             "risk_level": risk_level,
             "feature_contribs": shap_attribs,
             "alert_status": alert_status,
-            "sepsis_label": int(row["Sepsis\nLabel"]),
+            "sepsis_label": int(row["SepsisLabel"]),
             "latency_ms": latency_ms
         }

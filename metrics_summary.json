@@ -1,34 +1,41 @@
 {
     "metadata": {
         "dataset_mode": "sample",
-        "sample_label": "Sample Data (n=10,000)",
+        "sample_label": "Sample Data (n=10,000 rows / 232 patients)",
+        "source": "C:\\Users\\kprat\\OneDrive\\Desktop\\SepsisGuard\\SepsisGuard-main\\data\\PhysioNet2019_Combined_SetsAB.xlsx",
+        "note": "Bundled Excel extract of the PhysioNet/CinC 2019 challenge data. Set SEPSISGUARD_DATASET_MODE=full to train on the complete corpus.",
+        "total_rows": 10000,
+        "total_patients": 232,
+        "ever_sepsis_patients": 30,
         "warning": "Unpaired CI width compared against paired CI width is invalid. Paired bootstrap active.",
         "simplified_qsofa_threshold": "Simplified qSOFA >= 2",
         "simplified_qsofa_citation": "Seymour et al. 2016 (JAMA)",
         "simplified_news2_threshold": "Simplified NEWS2 >= 5",
         "simplified_news2_citation": "Royal College of Physicians 2017 NEWS2",
         "primary_seed": 42,
+        "split_seed": 42,
+        "model_seed": 42,
         "train_size": 8018,
         "test_size": 1982
     },
     "model_performance": {
-        "auroc": 0.9347195341150981,
+        "auroc": 0.9426372314624109,
         "auroc_95_ci": [
-            0.906797943575429,
-            0.9598336745828493
+            0.9151028373912635,
+            0.9651810738842789
         ],
-        "auprc": 0.866786560189243,
+        "auprc": 0.8702039300657273,
         "auprc_95_ci": [
-            0.8217034288177401,
-            0.9112248648191524
+            0.8240849226701052,
+            0.9123446236673354
         ],
-        "brier_score": 0.018482016695084518,
+        "brier_score": 0.018392461887785844,
         "brier_95_ci": [
-            0.013691845274235203,
-            0.024409989761564013
+            0.013670391290268735,
+            0.02419236210079133
         ],
-        "sensitivity_at_0.3": 0.7333333333333333,
-        "specificity_at_0.3": 0.9982588508415554
+        "sensitivity_at_0.3": 0.7735849056603774,
+        "specificity_at_0.3": 0.9989029072956664
     },
     "baseline_comparison": {
         "qsofa": {
@@ -41,8 +48,8 @@
             "auroc_difference_raw_p_value": 0.0,
             "auroc_difference_adjusted_p_value": 0.0,
             "auroc_difference_95_ci": [
-                0.0714038688316121,
-                0.13741159675736112
+                0.08093907283577811,
+                0.14387750480165
             ]
         },
         "news2": {
@@ -52,11 +59,11 @@
                 0.9519851538918899
             ],
             "auprc": 0.7778989950057378,
-            "auroc_difference_raw_p_value": 0.506,
-            "auroc_difference_adjusted_p_value": 0.506,
+            "auroc_difference_raw_p_value": 0.16,
+            "auroc_difference_adjusted_p_value": 0.16,
             "auroc_difference_95_ci": [
-                -0.014449769597311443,
-                0.027888614643226055
+                -0.006603803544257045,
+                0.037550854612557555
             ]
         }
     },
@@ -65,11 +72,11 @@
             "N": 1019,
             "positive_cases": 85,
             "underpowered": false,
-            "auroc": 0.9172313893437462,
-            "auprc": 0.8285602268298932,
+            "auroc": 0.9307973296384936,
+            "auprc": 0.8338725863140144,
             "auroc_95_ci": [
-                0.8713767955386067,
-                0.9623639741338016
+                0.887956077539617,
+                0.9669805643499674
             ],
             "raw_p_value_vs_qsofa": 0.0,
             "adjusted_p_value_vs_qsofa": 0.0
@@ -78,11 +85,11 @@
             "N": 963,
             "positive_cases": 74,
             "underpowered": false,
-            "auroc": 0.9506125923448758,
-            "auprc": 0.9027033090535707,
+            "auroc": 0.9524366886571611,
+            "auprc": 0.9027731658204989,
             "auroc_95_ci": [
-                0.9185110805506612,
-                0.9847545784817437
+                0.9158922305366766,
+                0.9860808070475132
             ],
             "raw_p_value_vs_qsofa": 0.0,
             "adjusted_p_value_vs_qsofa": 0.0
@@ -91,11 +98,11 @@
             "N": 1318,
             "positive_cases": 57,
             "underpowered": false,
-            "auroc": 0.9497196599746789,
-            "auprc": 0.8672799965401755,
+            "auroc": 0.9497613979437094,
+            "auprc": 0.8658625000877975,
             "auroc_95_ci": [
-                0.9062530016842326,
-                0.9861139169503931
+                0.9090173425250478,
+                0.983819134508463
             ],
             "raw_p_value_vs_qsofa": 0.0,
             "adjusted_p_value_vs_qsofa": 0.0
@@ -104,11 +111,11 @@
             "N": 664,
             "positive_cases": 102,
             "underpowered": false,
-            "auroc": 0.9255983532202917,
-            "auprc": 0.8824177574777,
+            "auroc": 0.9358558369967204,
+            "auprc": 0.8878314498778241,
             "auroc_95_ci": [
-                0.8855779637757958,
-                0.960059010806072
+                0.8991822630494505,
+                0.966453811557488
             ],
             "raw_p_value_vs_qsofa": 0.0,
             "adjusted_p_value_vs_qsofa": 0.0
@@ -117,10 +124,10 @@
     "xai_verification": {
         "shap_top_5": [
             "Lactate",
-            "WBC",
             "ICULOS",
-            "Glucose",
-            "O2Sat"
+            "WBC",
+            "O2Sat",
+            "Glucose"
         ],
         "cohens_d_top_5": [
             "Lactate",
@@ -138,6 +145,6 @@
             "Creatinine",
             "Bilirubin_total"
         ],
-        "shap_stability_score": 0.8757771509167841
+        "shap_stability_score": 0.8871494171670788
     }
 }
