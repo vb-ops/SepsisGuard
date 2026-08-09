@@ -287,6 +287,8 @@ python evaluation.py
 | `TypeError: only integer scalar arrays can be converted to a scalar index` | A pandas/pyarrow interaction. Ensure you are on the pinned dependency set; `evaluation.py` already forces plain NumPy arrays in the patient splitter. |
 | `FileNotFoundError` mentioning PSV set directories | `SEPSISGUARD_DATASET_MODE=full` is set but the corpus isn't extracted. See *Scaling up to the full corpus* above, or unset the variable to fall back to the sample. |
 | Dashboard loads but the patient dropdown is empty | The WebSocket didn't connect. Check the footer status indicator and the server log for `Static WebSocket client connected.` |
+| `warning: in the working copy of '<file>', LF will be replaced by CRLF the next time Git touches it` | **Harmless and expected on Windows.** Git stores text files with LF (enforced by `.gitattributes`) and checks them out with CRLF. The warning reports that conversion, not a problem. Nothing to fix. |
+| A file shows as *entirely* rewritten in `git diff` when you changed one line | Line endings got mixed in the working copy — usually a tool that wrote the file in text mode (`evaluation.py`'s `json.dump` does this to the JSON summaries on Windows). `.gitattributes` normalises on commit so the pushed content stays clean; to fix the local copy run `git add --renormalize .`. |
 
 ### 7. API Endpoints
 
@@ -428,10 +430,10 @@ On Windows PowerShell use `$env:OPENAI_API_KEY = "..."` instead of `export`.
   `fa-brands` class will render blank until that family is vendored too.
 - **No external hosts**: the dashboard must keep working air-gapped. Avoid adding CDN
   `<link>`/`<script>` tags; vendor the asset instead.
-- **Line endings**: `.gitattributes` pins text files to LF in the repository. Note that
-  `evaluation.py` writes its JSON summaries with platform line endings, so a freshly
-  regenerated `metrics_summary.json` may show CRLF locally on Windows — git normalises
-  it on commit.
+- **Line endings**: `.gitattributes` pins text files to LF in the repository, keeps
+  `*.bat`/`*.cmd`/`*.ps1` as CRLF, and marks fonts, the dataset workbook and Parquet
+  caches as binary. Windows checkouts still get CRLF in the working tree. See the
+  [troubleshooting table](#6-troubleshooting) for the two symptoms this produces.
 
 ---
 
