@@ -13,10 +13,6 @@ sys.stdout.reconfigure(encoding='utf-8')
 # Portable Directory & Path Resolution
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-metrics_json_path = os.path.join(BASE_DIR, "metrics_summary.json")
-leakage_json_path = os.path.join(BASE_DIR, "leakage_audit.json")
-run_config_path = os.path.join(BASE_DIR, "run_config.json")
-
 # Data loading, feature definitions and mode switching all live in dataset.py.
 # Re-exported here so existing imports from evaluation keep working.
 from dataset import (
@@ -29,6 +25,15 @@ from dataset import (
     DATASET_MODE,
     EXCEL_PATH as excel_path,
 )
+
+# Result files are per-mode. Sample results keep the original unsuffixed names;
+# full-corpus results land beside them as *_full.json. Without this, a full-corpus
+# run would overwrite the sample results and the dashboard would serve full-corpus
+# metrics alongside a sample-trained model.
+_result_suffix = "" if DATASET_MODE == "sample" else f"_{DATASET_MODE}"
+metrics_json_path = os.path.join(BASE_DIR, f"metrics_summary{_result_suffix}.json")
+leakage_json_path = os.path.join(BASE_DIR, f"leakage_audit{_result_suffix}.json")
+run_config_path = os.path.join(BASE_DIR, f"run_config{_result_suffix}.json")
 
 # LightGBM hyperparameters. Built per-call so the model seed is always explicit
 # and never inherited from a previous training run.
