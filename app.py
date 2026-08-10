@@ -45,6 +45,7 @@ os.makedirs(static_dir, exist_ok=True)
 from dataset import (
     features_info, feature_names, raw_to_clean,
     load_full_frame, load_patient, list_patient_ids, describe_source, DATASET_MODE,
+    is_valid_patient_id, pseudonymize,
 )
 from live_stream import ReplayEngine
 
@@ -60,6 +61,14 @@ else:
 print("Loading primary LightGBM model for real-time predictions...")
 with open(evaluation.run_config_path, "r") as f:
     run_config = json.load(f)
+
+# Decision thresholds come from the evaluation run rather than being hardcoded.
+# The old 0.30/0.70 constants were tuned on a 7.14%-prevalence sample and collapse
+# to ~5% sensitivity at the full corpus's real 1.80% prevalence.
+_thresholds = run_config.get("decision_thresholds") or {}
+ALERT_THRESHOLD = float(_thresholds.get("alert_threshold", 0.30))
+HIGH_RISK_THRESHOLD = float(_thresholds.get("high_risk_threshold", 0.70))
+print(f"Decision thresholds: alert={ALERT_THRESHOLD:.4f} high_risk={HIGH_RISK_THRESHOLD:.4f}")
     
 # We will train a primary model on startup for API predictions
 print(f"Dataset mode: {DATASET_MODE}")
@@ -95,6 +104,8 @@ PATIENT_LIST_LIMIT = int(os.environ.get("SEPSISGUARD_PATIENT_LIST_LIMIT", "1000"
 
 def get_patient_records(pid):
     """Return a patient's timeline as a list of plain dicts (None for missing)."""
+    if not is_valid_patient_id(pid):
+        return []
     cached = _patient_record_cache.get(pid)
     if cached is not None:
         return cached
@@ -104,16 +115,25 @@ def get_patient_records(pid):
     except ValueError:
         return []
 
+    # Values are forward-filled within the patient timeline before prediction, matching
+    # how the model was trained. Raw (un-filled) values are kept separately so the UI
+    # still shows what was actually measured and can compute data completeness.
+    filled = p_sorted.copy()
+    filled[feature_names] = filled[feature_names].ffill()
+
     records = []
-    for row in p_sorted.to_dict("records"):
+    for raw_row, fill_row in zip(p_sorted.to_dict("records"), filled.to_dict("records")):
         rec = {
             "PatientID": pid,
-            "Dataset": row["Dataset"],
-            "SepsisLabel": int(row["SepsisLabel"]),
+            "Dataset": raw_row["Dataset"],
+            "SepsisLabel": int(raw_row["SepsisLabel"]),
         }
         for name in feature_names:
-            val = row[name]
-            rec[name] = float(val) if pd.notna(val) else None
+            raw_val = raw_row[name]
+            rec[name] = float(raw_val) if pd.notna(raw_val) else None
+            # Carried-forward value used for scoring only
+            fill_val = fill_row[name]
+            rec[f"__model_{name}"] = float(fill_val) if pd.notna(fill_val) else None
         records.append(rec)
 
     if len(_patient_record_cache) >= _PATIENT_CACHE_LIMIT:
@@ -229,21 +249,19 @@ def _compute_replay_counts(chunk_rows=200_000):
     """
     Batched alarm-suppression replay over the entire dataset.
 
-    Predictions use raw (un-imputed) values plus missingness flags, matching the
-    original per-row implementation exactly. Rows are chunked so peak memory stays
-    bounded on the full corpus.
+    Predictions use the SAME preprocessing the model was trained on — patient-level
+    forward-fill then median fallback, with missingness flags taken from the raw
+    observations. Scoring raw NaN here (as an earlier version did) produced
+    probabilities uncorrelated with the evaluated model. Rows are chunked so peak
+    memory stays bounded on the full corpus.
     """
-    frame = load_full_frame().sort_values(["Patient ID", "ICULOS"], kind="stable")
+    frame = df_processed.sort_values(["Patient ID", "ICULOS"], kind="stable")
     ordered_columns = feature_names + [f"{f}_nan" for f in feature_names]
 
     probs = np.empty(len(frame), dtype=np.float64)
     for start in range(0, len(frame), chunk_rows):
         block = frame.iloc[start:start + chunk_rows]
-        raw = block[feature_names].astype("float64")
-        flags = raw.isna().astype("int64").add_suffix("_nan")
-        probs[start:start + len(block)] = primary_model.predict(
-            pd.concat([raw, flags], axis=1)[ordered_columns]
-        )
+        probs[start:start + len(block)] = primary_model.predict(block[ordered_columns])
 
     prob_s = pd.Series(probs, index=frame.index)
     pid = frame["Patient ID"]
@@ -251,14 +269,14 @@ def _compute_replay_counts(chunk_rows=200_000):
     # Sustained = the immediately preceding hour for the same patient also crossed
     # threshold. Equivalent to the previous risk_history[-2] lookback.
     prev_prob = prob_s.groupby(pid).shift(1)
-    is_sustained = (prev_prob >= 0.3) & (prob_s >= 0.3)
+    is_sustained = (prev_prob >= ALERT_THRESHOLD) & (prob_s >= ALERT_THRESHOLD)
 
     # Organ markers use the same missing-value fallbacks as the original loop.
     lactate = frame["Lactate"].fillna(0.0)
     o2sat = frame["O2Sat"].fillna(100.0)
     severe_organ = (lactate > 2.0) & (o2sat < 90.0)
 
-    unsuppressed = prob_s >= 0.3
+    unsuppressed = prob_s >= ALERT_THRESHOLD
     suppressed = unsuppressed & (is_sustained | severe_organ)
     never_sepsis = frame.groupby("Patient ID")["SepsisLabel"].transform("max") == 0
 
@@ -300,17 +318,37 @@ async def get_alarm_replay_results():
     })
 
 # Prediction logic for general ws
-def predict_sepsis_risk(features_dict):
+def predict_sepsis_risk(features_dict, missing_mask=None):
+    """
+    Score one feature vector.
+
+    `features_dict` supplies the values fed to the model (already forward-filled by
+    the caller where a patient history exists). `missing_mask`, when given, is the
+    RAW record used to decide which `_nan` flags are set, so the flags describe what
+    was actually measured rather than what was carried forward.
+    """
+    # The model is trained on forward-filled, median-imputed features paired with
+    # binary missingness flags — it never sees NaN in the value columns. Passing raw
+    # NaN here sends rows down branch directions that were never fitted, producing
+    # scores uncorrelated with the evaluated model (r = 0.10, mean prob 0.80 vs 0.02).
+    # Missing values are therefore filled with the training medians, exactly as the
+    # training pipeline's fallback does, while the flags still record what was absent.
+    mask_source = missing_mask if missing_mask is not None else features_dict
     row_data = {}
+    flag_data = {}
     for col in feature_names:
         val = features_dict.get(col)
-        row_data[col] = [float(val) if val is not None else np.nan]
-    
+        missing = val is None or (isinstance(val, float) and np.isnan(val))
+        row_data[col] = [float(train_medians[col]) if missing else float(val)]
+
+        raw_val = mask_source.get(col)
+        raw_missing = raw_val is None or (isinstance(raw_val, float) and np.isnan(raw_val))
+        flag_data[f"{col}_nan"] = [1 if raw_missing else 0]
+
     df_pred = pd.DataFrame(row_data)
-    # Add missingness flags
     for col in feature_names:
-        df_pred[f"{col}_nan"] = [1 if features_dict.get(col) is None else 0]
-        
+        df_pred[f"{col}_nan"] = flag_data[f"{col}_nan"]
+
     prob = float(primary_model.predict(df_pred)[0])
     
     # Calculate feature contributions
@@ -321,9 +359,9 @@ def predict_sepsis_risk(features_dict):
         
     decision_certainty = 2.0 * abs(prob - 0.5)
     
-    if prob >= 0.7:
+    if prob >= HIGH_RISK_THRESHOLD:
         risk_level = "High"
-    elif prob >= 0.3:
+    elif prob >= ALERT_THRESHOLD:
         risk_level = "Medium"
     else:
         risk_level = "Low"
@@ -438,7 +476,10 @@ async def websocket_endpoint(websocket: WebSocket):
             "type": "patients_list",
             "patients": PATIENT_IDS[:PATIENT_LIST_LIMIT],
             "total_patients": len(PATIENT_IDS),
-            "truncated": len(PATIENT_IDS) > PATIENT_LIST_LIMIT
+            "truncated": len(PATIENT_IDS) > PATIENT_LIST_LIMIT,
+            # So the dashboard colours/alerts at the same thresholds the server uses
+            "alert_threshold": ALERT_THRESHOLD,
+            "high_risk_threshold": HIGH_RISK_THRESHOLD
         }))
 
         while True:
@@ -463,13 +504,20 @@ async def websocket_endpoint(websocket: WebSocket):
                 # Precompute predictions for all steps in the timeline to send
                 precomputed_timeline = []
                 for step in timeline:
-                    prob, cert, r_lvl, shap_vals = predict_sepsis_risk(step)
-                    step_data = step.copy()
-                    
+                    # Score on forward-filled values (as trained); missingness flags and
+                    # data completeness still come from the raw observations.
+                    model_input = {
+                        name: step.get(f"__model_{name}") for name in feature_names
+                    }
+                    prob, cert, r_lvl, shap_vals = predict_sepsis_risk(
+                        model_input, missing_mask=step
+                    )
+                    step_data = {k: v for k, v in step.items() if not k.startswith("__model_")}
+
                     # Compute data completeness for static timeline steps
                     non_none_count = sum(1 for f in features_info if step.get(f["name"]) is not None)
                     completeness = float(non_none_count / len(features_info))
-                    
+
                     step_data["PredictedRisk"] = prob
                     step_data["PredictedDecisionCertainty"] = cert
                     step_data["PredictedDataCompleteness"] = completeness
@@ -518,11 +566,27 @@ async def websocket_endpoint(websocket: WebSocket):
 @app.websocket("/ws/live/{patient_id}")
 async def websocket_live_endpoint(websocket: WebSocket, patient_id: str, playback_speed: int = Query(10)):
     await websocket.accept()
-    print(f"Live WebSocket connected for patient {patient_id} at {playback_speed}x speed.")
-    
+
+    # Validate before the ID is used to locate a patient file.
+    if not is_valid_patient_id(patient_id):
+        await websocket.send_text(json.dumps({
+            "type": "live_error", "message": "Invalid patient ID."
+        }))
+        await websocket.close()
+        return
+
+    print(f"Live WebSocket connected for {pseudonymize(patient_id)} at {playback_speed}x speed.")
+
     try:
         # Initialize ReplayEngine
-        engine = ReplayEngine(patient_id, playback_speed=playback_speed, model=primary_model, train_medians=train_medians)
+        engine = ReplayEngine(
+            patient_id,
+            playback_speed=playback_speed,
+            model=primary_model,
+            train_medians=train_medians,
+            alert_threshold=ALERT_THRESHOLD,
+            high_risk_threshold=HIGH_RISK_THRESHOLD,
+        )
         interval = engine.get_interval()
         
         for i in range(engine.total_hours):
@@ -541,7 +605,7 @@ async def websocket_live_endpoint(websocket: WebSocket, patient_id: str, playbac
         await websocket.send_text(json.dumps({"type": "live_complete", "patient_id": patient_id}))
         
     except WebSocketDisconnect:
-        print(f"Live WebSocket disconnected for patient {patient_id}.")
+        print(f"Live WebSocket disconnected for {pseudonymize(patient_id)}.")
     except Exception as e:
         print(f"Live WebSocket Error: {e}")
         try:

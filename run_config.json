@@ -163,5 +163,15 @@
         "feature_fraction": 0.8,
         "verbose": -1,
         "seed": 42
+    },
+    "decision_thresholds": {
+        "alert_threshold": 0.00406521427662373,
+        "high_risk_threshold": 0.7341880347699823,
+        "youden_j_threshold": 0.048099667855831287,
+        "target_sensitivity_alert": 0.85,
+        "target_sensitivity_high": 0.5,
+        "selected_on": "validation split held out from training patients",
+        "validation_patients": 37,
+        "validation_rows": 1538
     }
 }

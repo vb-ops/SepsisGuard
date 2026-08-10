@@ -22,10 +22,32 @@ names, so "full" mode needs no column renaming at all.
 """
 
 import os
+import re
 import glob
 import json
+import hashlib
 import numpy as np
 import pandas as pd
+
+# Patient IDs are "<A|B>_<stem>" where the stem is the PSV filename. Because that stem
+# is used to build a filesystem path, and IDs arrive from the client over the WebSocket
+# URL, anything not matching this pattern is rejected before it reaches the filesystem.
+PATIENT_ID_RE = re.compile(r"^[AB]_p\d{1,10}$")
+
+
+def is_valid_patient_id(patient_id):
+    return isinstance(patient_id, str) and bool(PATIENT_ID_RE.match(patient_id))
+
+
+def pseudonymize(patient_id):
+    """
+    Short stable digest of a patient ID, for logs.
+
+    Log files persist outside the application, so they should not carry record
+    identifiers in clear text. The digest is stable, so per-patient grouping in
+    latency analysis still works, but it is not reversible.
+    """
+    return "pt_" + hashlib.sha256(str(patient_id).encode("utf-8")).hexdigest()[:12]
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -195,6 +217,23 @@ def load_full_frame(use_cache=True, verbose=True):
     return _frame_memo
 
 
+# Index of patient ID -> (path on disk, set label), built by enumerating the dataset
+# directories. Because every path here comes from glob() rather than from a client
+# value, looking an ID up in this mapping cannot escape the dataset directories.
+_psv_index_memo = None
+
+
+def _psv_index():
+    global _psv_index_memo
+    if _psv_index_memo is None:
+        index = {}
+        for set_label, directory in resolve_psv_dirs():
+            for path in glob.glob(os.path.join(directory, "*.psv")):
+                index[_patient_id_from_path(path, set_label)] = (path, set_label)
+        _psv_index_memo = index
+    return _psv_index_memo
+
+
 def list_patient_ids():
     """Patient IDs only. In 'full' mode this reads filenames, not file contents."""
     if DATASET_MODE == "full" and not (_frame_memo is not None or os.path.exists(CACHE_PATH)):
@@ -213,20 +252,25 @@ def load_patient(patient_id):
     In 'full' mode with no corpus loaded yet, this reads only that patient's
     file rather than pulling ~1.55M rows into memory.
     """
+    # Reject anything that is not a well-formed ID before going further.
+    if not is_valid_patient_id(patient_id):
+        raise ValueError("Invalid patient ID.")
+
     if DATASET_MODE == "full" and _frame_memo is None and not os.path.exists(CACHE_PATH):
-        for set_label, directory in resolve_psv_dirs():
-            if not patient_id.startswith(f"{set_label[-1]}_"):
-                continue
-            stem = patient_id.split("_", 1)[1]
-            path = os.path.join(directory, f"{stem}.psv")
-            if os.path.exists(path):
-                return _read_psv(path, patient_id, set_label).sort_values("ICULOS")
-        raise ValueError(f"Patient ID {patient_id} not found under {PSV_ROOT}.")
+        # The path is never built from the supplied ID. It is looked up in an index
+        # enumerated from the dataset directories, so every path this function can
+        # open originates from the filesystem itself and the client value is only
+        # ever used as a dictionary key.
+        entry = _psv_index().get(patient_id)
+        if entry is None:
+            raise ValueError("Patient ID not found.")
+        path, set_label = entry
+        return _read_psv(path, patient_id, set_label).sort_values("ICULOS")
 
     frame = load_full_frame()
     rows = frame[frame["Patient ID"] == patient_id]
     if len(rows) == 0:
-        raise ValueError(f"Patient ID {patient_id} not found in the dataset.")
+        raise ValueError("Patient ID not found in the dataset.")
     return rows.sort_values("ICULOS")
 
 
