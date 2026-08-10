@@ -5,7 +5,10 @@ let isMuted = false;
 let currentUtterance = null;
 
 // Session & Usability Log State
-const sessionId = "sess_" + Math.random().toString(36).substring(2, 11);
+// Session identifier uses the platform CSPRNG rather than Math.random(), which is
+// not suitable for generating identifiers that end up in URLs and stored logs.
+const sessionId = "sess_" + Array.from(crypto.getRandomValues(new Uint8Array(8)))
+    .map(b => b.toString(16).padStart(2, "0")).join("");
 let layoutOrder = ""; // Counterbalanced order: 3col_first or 1col_first
 let currentLayout = "3-column"; // 3-column or 1-column
 let taskStartTimestamp = Date.now();
@@ -899,8 +902,16 @@ function resetAdvisorPanel() {
     explanationTextBox.innerHTML = "";
 }
 
+// Escape HTML before any markup is added. Advisor text arrives from an external
+// LLM endpoint, so it is untrusted input to innerHTML.
+function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>"']/g, ch => (
+        { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
+    ));
+}
+
 function parseMarkdown(text) {
-    let html = text.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+    let html = escapeHtml(text).replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
     html = html.replace(/^\d\.\s(.*)/gm, '<li>$1</li>');
     html = html.replace(/<li>(.*)<\/li>/gs, '<ul>$&</ul>');
     return html;
@@ -965,16 +976,16 @@ function fetchLeakageAudit() {
         .then(data => {
             if (!modalLeakageTableBody) return;
             if (data.error) {
-                modalLeakageTableBody.innerHTML = `<tr><td colspan="5">${data.error}</td></tr>`;
+                modalLeakageTableBody.innerHTML = `<tr><td colspan="5">${escapeHtml(data.error)}</td></tr>`;
                 return;
             }
             const rows = Object.entries(data).map(([feature, r]) => `
                 <tr>
-                    <td><strong>${feature}</strong></td>
+                    <td><strong>${escapeHtml(feature)}</strong></td>
                     <td>${r.correlation_t0.toFixed(3)}</td>
                     <td>${r.correlation_t_minus_6.toFixed(3)}</td>
                     <td>${r.correlation_difference >= 0 ? "+" : ""}${r.correlation_difference.toFixed(3)}</td>
-                    <td><span class="risk-chip risk-${r.leakage_risk_level.toLowerCase()}">${r.leakage_risk_level}</span></td>
+                    <td><span class="risk-chip risk-${escapeHtml(r.leakage_risk_level).toLowerCase()}">${escapeHtml(r.leakage_risk_level)}</span></td>
                 </tr>
             `).join("");
             modalLeakageTableBody.innerHTML = rows || `<tr><td colspan="5">No audit entries.</td></tr>`;
@@ -1112,7 +1123,7 @@ function fetchAcademicMetrics() {
                 tile.className = `subgroup-tile ${sub.underpowered ? 'underpowered' : ''}`;
                 
                 tile.innerHTML = `
-                    <div class="subgroup-tile-title">${subgroup.replace(/_/g, " ")}</div>
+                    <div class="subgroup-tile-title">${escapeHtml(subgroup).replace(/_/g, " ")}</div>
                     <div>N: <strong>${sub.N}</strong> | Positive Cases: <strong>${sub.positive_cases}</strong></div>
                     <div>AUROC: <strong>${sub.auroc !== null ? sub.auroc.toFixed(3) : 'N/A'}</strong></div>
                     ${sub.underpowered ? '<span class="subgroup-warning-lbl"><i class="fa-solid fa-triangle-exclamation"></i> underpowered — interpret with caution</span>' : ''}

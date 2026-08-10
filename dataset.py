@@ -217,6 +217,23 @@ def load_full_frame(use_cache=True, verbose=True):
     return _frame_memo
 
 
+# Index of patient ID -> (path on disk, set label), built by enumerating the dataset
+# directories. Because every path here comes from glob() rather than from a client
+# value, looking an ID up in this mapping cannot escape the dataset directories.
+_psv_index_memo = None
+
+
+def _psv_index():
+    global _psv_index_memo
+    if _psv_index_memo is None:
+        index = {}
+        for set_label, directory in resolve_psv_dirs():
+            for path in glob.glob(os.path.join(directory, "*.psv")):
+                index[_patient_id_from_path(path, set_label)] = (path, set_label)
+        _psv_index_memo = index
+    return _psv_index_memo
+
+
 def list_patient_ids():
     """Patient IDs only. In 'full' mode this reads filenames, not file contents."""
     if DATASET_MODE == "full" and not (_frame_memo is not None or os.path.exists(CACHE_PATH)):
@@ -235,25 +252,20 @@ def load_patient(patient_id):
     In 'full' mode with no corpus loaded yet, this reads only that patient's
     file rather than pulling ~1.55M rows into memory.
     """
-    # Reject anything that is not a well-formed ID before it can reach the filesystem.
+    # Reject anything that is not a well-formed ID before going further.
     if not is_valid_patient_id(patient_id):
         raise ValueError("Invalid patient ID.")
 
     if DATASET_MODE == "full" and _frame_memo is None and not os.path.exists(CACHE_PATH):
-        for set_label, directory in resolve_psv_dirs():
-            if not patient_id.startswith(f"{set_label[-1]}_"):
-                continue
-            stem = patient_id.split("_", 1)[1]
-            path = os.path.join(directory, f"{stem}.psv")
-            # Defence in depth: even with a validated ID, confirm the resolved path
-            # really sits inside the intended set directory before opening it.
-            root = os.path.realpath(directory)
-            resolved = os.path.realpath(path)
-            if os.path.commonpath([root, resolved]) != root:
-                raise ValueError("Invalid patient ID.")
-            if os.path.exists(resolved):
-                return _read_psv(resolved, patient_id, set_label).sort_values("ICULOS")
-        raise ValueError("Patient ID not found.")
+        # The path is never built from the supplied ID. It is looked up in an index
+        # enumerated from the dataset directories, so every path this function can
+        # open originates from the filesystem itself and the client value is only
+        # ever used as a dictionary key.
+        entry = _psv_index().get(patient_id)
+        if entry is None:
+            raise ValueError("Patient ID not found.")
+        path, set_label = entry
+        return _read_psv(path, patient_id, set_label).sort_values("ICULOS")
 
     frame = load_full_frame()
     rows = frame[frame["Patient ID"] == patient_id]
