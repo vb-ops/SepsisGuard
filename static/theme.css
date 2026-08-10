@@ -521,3 +521,115 @@ a:focus-visible,
     outline: 2px solid var(--accent);
     outline-offset: 2px;
 }
+
+/* ---------- Voice command input ---------- */
+.voice-input-control {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    padding: 0.25rem 0.7rem 0.25rem 0.3rem;
+}
+
+.voice-input-control .icon-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-faint);
+}
+
+.voice-status-text {
+    color: var(--text-faint);
+    font-size: 0.7rem;
+    white-space: nowrap;
+}
+
+.voice-input-control.listening {
+    border-color: rgba(255, 107, 44, 0.55);
+    background: rgba(255, 107, 44, 0.10);
+}
+
+.voice-input-control.listening .icon-btn { color: var(--accent); }
+.voice-input-control.listening .voice-status-text { color: var(--accent-soft); }
+
+/* Listening HUD */
+.voice-hud {
+    position: fixed;
+    left: 50%;
+    bottom: 1.4rem;
+    transform: translateX(-50%);
+    z-index: 4200;
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    max-width: min(560px, calc(100vw - 2.5rem));
+    padding: 0.7rem 0.9rem;
+    background: rgba(22, 23, 27, 0.97);
+    border: 1px solid rgba(255, 107, 44, 0.4);
+    border-radius: var(--r-pill);
+    box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55);
+}
+
+.voice-hud.hidden { display: none; }
+
+.voice-hud-pulse {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    flex: 0 0 32px;
+    border-radius: 50%;
+    background: rgba(255, 107, 44, 0.16);
+    color: var(--accent);
+    animation: voice-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes voice-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(255, 107, 44, 0.45); }
+    50%      { box-shadow: 0 0 0 9px rgba(255, 107, 44, 0); }
+}
+
+.voice-hud-body { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.voice-hud-label { color: var(--accent-soft); font-size: 0.66rem; letter-spacing: 0.6px; text-transform: uppercase; }
+.voice-hud-transcript {
+    color: var(--text);
+    font-size: 0.82rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.voice-hud-close {
+    background: none;
+    border: none;
+    color: var(--text-faint);
+    font-size: 1.2rem;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 0.2rem;
+}
+
+.voice-hud-close:hover { color: var(--text); }
+
+/* Command reference list */
+.voice-cmd-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 0.4rem;
+    margin-top: 0.7rem;
+}
+
+.voice-cmd-row {
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    padding: 0.45rem 0.65rem;
+}
+
+.voice-cmd-phrase { color: var(--text); font-size: 0.78rem; }
+
+@media (prefers-reduced-motion: reduce) {
+    .voice-hud-pulse { animation: none; }
+}
