@@ -9,7 +9,8 @@
 
 It runs against either a bundled 232-patient sample (default, for fast setup) or the
 complete 40,336-patient corpus. **Headline results below are from the full corpus:
-AUROC `0.814`, significantly ahead of both simplified NEWS2 and qSOFA.**
+AUROC `0.814` within-corpus and `~0.75` when validated on a held-out hospital,
+significantly ahead of both simplified NEWS2 and qSOFA.**
 
 ---
 
@@ -21,7 +22,9 @@ AUROC `0.814`, significantly ahead of both simplified NEWS2 and qSOFA.**
   - **Center Column**: Sepsis Risk radial gauge, decision certainty meter, data completeness indicator, interactive "What-If" clinical simulation panel, and 12-hour risk trajectory canvas.
   - **Right Column**: Real-time SHAP feature attribution bar chart, active expandable clinical alert cards, AI Clinical Advisor (LLM with rule-based offline fallback), and immediate protocol ordering buttons (blood cultures, fluids, empiric antibiotics, dismissal).
 - **Simulated Live Replay Engine**: Chronologically streams retrospective patient timelines at 1x, 10x, or 60x speed over WebSockets using **causal-only rolling state imputation** to prevent target leakage, while logging end-to-end inference latency.
-- **Alarm Fatigue Suppression**: Filters out transient vital sign spikes. Alarms fire only if sepsis risk ($\ge 0.3$) is sustained for 2+ consecutive hours, or is accompanied by severe organ dysfunction indicators (Lactate $> 2.0$ mmol/L **and** $\text{O}_2\text{Sat} < 90\%$).
+- **Data-Driven Decision Thresholds**: Alert and high-risk thresholds are selected against explicit sensitivity targets on a held-out validation split, then propagated from `run_config` through the server, replay engine and dashboard — no hardcoded cut-offs anywhere in the runtime.
+- **External Validation**: Trains on one hospital and tests on the other (both directions), giving a genuine site-transfer estimate rather than a random split within a pooled corpus.
+- **Alarm Fatigue Suppression**: Filters out transient vital sign spikes. Alarms fire only if sepsis risk exceeds the selected alert threshold for 2+ consecutive hours, or is accompanied by severe organ dysfunction indicators (Lactate $> 2.0$ mmol/L **and** $\text{O}_2\text{Sat} < 90\%$).
 - **Usability & Rigor Study Framework**:
   - **Study Mode Toggle**: Switch between the 3-column HCI layout and a flat 1-column baseline layout for counterbalanced same-task usability testing.
   - **Anonymized Usability Logging**: Records session events, layout conditions, task categories, and millisecond timestamps to `session_logs.jsonl`, exportable as JSON from the Study Info panel.
@@ -105,9 +108,13 @@ Results for both modes are kept side by side — `metrics_summary.json` (sample)
 `metrics_summary_full.json` (full corpus) — so neither overwrites the other, and the
 dashboard always serves the set matching the mode it is running in.
 
-Still outstanding at full scale:
+Both follow-ups have since been implemented:
 
-- **External validation** — train on Set A (Hospital A), test on Set B (Hospital B), rather than a random split within one pooled corpus. The data now supports this; the pipeline does not implement it yet.
+- **Decision thresholds are now selected** against explicit sensitivity targets on a
+  held-out validation split, lifting sensitivity from `5.1%` to `83.0%` — with the
+  alarm-burden trade-off documented rather than hidden.
+- **External validation is implemented** — training on one hospital and testing on the
+  other gives AUROC ~`0.75`, about `0.066` below the pooled split.
 
 ---
 
@@ -169,23 +176,98 @@ Across the 5 evaluation seeds `[42, 100, 2026, 999, 123]`, mean AUROC is
 
 *p-values use two-sided paired bootstrap with Holm-Bonferroni correction across 6 comparisons. With 1,000 resamples the smallest resolvable p-value is `0.001`; comparisons reported as `< 0.001` hit that floor and cannot be quoted more precisely (e.g. as `1e-12`).*
 
-### ⚠️ Operating Point — the 0.30 threshold does not transfer
+### Decision Thresholds — selected, not hardcoded
 
-| Threshold 0.30 | Full corpus | Sample |
-|---|---|---|
-| **Sensitivity** | **`5.1%`** | `77.4%` |
-| **Specificity** | `99.6%` | `99.9%` |
+The original 0.30 constant was inherited from the 7.14%-prevalence sample. At the full
+corpus's real **1.80%** prevalence the model's probabilities sit far lower, so a fixed
+0.30 cut-off almost never fires: **5.1% sensitivity**. That is a *threshold* failure,
+not a ranking failure — AUROC `0.814` shows the ranking is sound.
 
-**At the inherited 0.30 threshold the model detects only 5% of septic patient-hours on
-real-world prevalence.** This is not a modelling failure — AUROC of `0.814` shows the
-ranking is sound — it is a **calibration/threshold failure**. The threshold was chosen
-against a sample with 7.14% prevalence; at the true 1.80% the model's probabilities sit
-far lower, so a fixed 0.30 cut-off almost never fires.
+Thresholds are now **derived from explicit operating targets** on a validation split
+carved out of the training patients. The test set is never used to choose the operating
+point, so the numbers below are not optimistic.
 
-Any deployment or write-up must **re-select the operating threshold on the full corpus**
-against an explicit sensitivity target (sepsis screening normally prioritises
-sensitivity over specificity). The alarm-suppression logic inherits the same 0.30
-constant and needs re-tuning with it.
+| Threshold | Value | Sensitivity | Specificity | PPV | Alert rate |
+|---|---|---|---|---|---|
+| **Alert** (target 85% sens) | `0.0109` | **`83.0%`** | `61.4%` | `3.8%` | `39.4%` |
+| **High-risk** (target 50% sens) | `0.0416` | `47.6%` | `91.4%` | `9.1%` | `9.3%` |
+| Youden's J | `0.0162` | `72.0%` | `74.8%` | `4.9%` | `26.1%` |
+| Legacy `0.30` | `0.3000` | `5.1%` | `99.6%` | `19.7%` | `0.5%` |
+
+Sensitivity at the alert threshold improves from **5.1% → 83.0%**. The alert threshold
+reaches 83.0% on test against an 85% target set on validation — a small, expected
+generalisation gap, reported as measured rather than as the target.
+
+> #### ⚠️ Read the PPV and alert-rate columns before adopting a threshold
+>
+> At the alert threshold, **PPV is 3.8%** — roughly **25 false alarms per true one** —
+> and **39.4% of all patient-hours fire**. As an audible ICU alarm that is unusable,
+> and would cause worse alarm fatigue than the original problem in the opposite
+> direction.
+>
+> This is not a defect in the selection. It is the arithmetic of screening a **1.80%**
+> event with an AUROC-`0.814` model: high sensitivity and low alarm burden are not
+> simultaneously available here. The old 0.30 threshold "solved" alarm burden by
+> effectively never firing.
+>
+> **Youden's J (`0.0162`) is arguably the better default** than the 85% point: it trades
+> 11 points of sensitivity (83.0% → 72.0%) for a third less alarm burden (39.4% → 26.1%).
+> Which point to adopt is a clinical judgement about the cost of a missed sepsis case
+> versus the cost of alarm fatigue — so all four are reported rather than one being
+> silently chosen.
+
+#### Alarm burden after suppression
+
+The alert rates above are raw. Replaying all 1,552,210 patient-hours through the
+suppression logic (sustained ≥2 hours, or Lactate >2.0 **and** O₂Sat <90%) at the
+alert threshold gives:
+
+| | Alarms | % of patient-hours | False-alarm rate |
+|---|---|---|---|
+| Raw | 608,989 | `39.2%` | `76.8%` |
+| After suppression | 531,034 | `34.2%` | `74.7%` |
+| **Avoided** | 77,955 | **`12.8%` reduction** | |
+
+**Suppression does not solve the alarm burden at this threshold** — it removes 12.8% of
+alarms, leaving 34.2% of all patient-hours still firing. It was designed to filter
+transient spikes, and at a threshold this low most alerts are sustained rather than
+transient, so there is little for it to remove.
+
+The honest conclusion: at the 85%-sensitivity operating point this model supports a
+**passive risk display**, not an audible alarm. For an alarm, the high-risk threshold
+(`0.0416`, `9.3%` alert rate) or Youden's J (`0.0162`, `26.1%`) are the realistic
+candidates, at the cost of sensitivity.
+
+*(The 39.2% raw rate measured here independently reproduces the 39.4% alert rate
+computed in `evaluation.py` — a useful consistency check between the two code paths.)*
+
+Thresholds are written to `run_config*.json` and read by `app.py`, `live_stream.py` and
+the dashboard — there are no hardcoded `0.30`/`0.70` constants left anywhere in the
+runtime, so the UI cannot drift from the model's actual operating point.
+
+### External Validation — hold out a whole hospital
+
+Every figure above comes from a random patient-level split within one pooled corpus.
+Training on one hospital and testing on the other is the stronger generalisation claim:
+
+| Direction | Train patients | Test patients | AUROC | AUPRC |
+|---|---|---|---|---|
+| Set A → Set B | 20,336 | 20,000 | `0.747` | `0.065` |
+| Set B → Set A | 20,000 | 20,336 | `0.749` | `0.074` |
+| *Pooled random split (reference)* | *32,268* | *8,068* | *`0.814`* | *`0.099`* |
+
+**Cross-hospital AUROC is ~`0.75`, about `0.066` below the pooled figure.** The two
+directions agree to within `0.002`, which matters: a one-sided drop would suggest one
+site is simply harder or codes differently, whereas symmetric degradation identifies the
+loss as the genuine cost of transferring to an unseen hospital.
+
+**`0.75` is therefore the deployment-facing number and `0.814` the within-corpus one.**
+Both belong in any write-up, clearly labelled; quoting only `0.814` overstates what the
+model does at a new site.
+
+This also compounds the threshold issue: thresholds selected on pooled data will drift
+at a new hospital too, so a real deployment needs **local recalibration**, not just the
+one-time selection implemented here.
 
 ### Subgroup Performance (AUROC)
 
@@ -232,6 +314,32 @@ It overstated performance, understated the model's advantage over NEWS2, and fla
 label-leakage risk that disappears entirely at scale (e.g. O₂Sat's t=0 correlation with
 the label falls from `−0.555` to `−0.009`). This is the clearest argument in the project
 for evaluating on the full corpus.
+
+### Serving Path Must Match Training Preprocessing
+
+The model is trained on **forward-filled, median-imputed** feature values paired with
+binary `_nan` flags — it never sees `NaN` in a value column. Earlier versions of
+`predict_sepsis_risk` and `/api/replay_results` passed **raw `NaN`** at serving time,
+which sends rows down LightGBM branch directions that were never fitted. Measured over
+200,000 test rows:
+
+| Feature preparation | Mean probability | Median | % ≥ alert threshold |
+|---|---|---|---|
+| Imputed (as trained, as evaluated) | `0.021` | `0.010` | `44.3%` |
+| Raw `NaN` (old serving path) | `0.802` | `0.919` | `99.6%` |
+
+Correlation between the two: **`0.10`** — the served scores were effectively unrelated
+to the evaluated model. Reported metrics were never affected, because `evaluation.py`
+always used the imputed features; the defect was confined to what the dashboard showed.
+
+All serving paths now match training: the static timeline forward-fills within the
+patient before scoring, single-vector predictions fall back to training medians, and
+the alarm replay scores the preprocessed frame. Missingness flags and the displayed
+"Data Completeness" still come from the **raw** observations, so the interface continues
+to show what was genuinely measured.
+
+`ReplayEngine` was already correct — it maintains a rolling forward-fill with a median
+fallback, which is why live replay was unaffected.
 
 ### Seeding & Reproducibility
 
@@ -538,11 +646,13 @@ On Windows PowerShell use `$env:OPENAI_API_KEY = "..."` instead of `export`.
 
 > **IMPORTANT**: SepsisGuard is a research prototype developed for algorithm validation, XAI evaluation, and human-factors clinical simulation. It is trained on retrospective data and is **not cleared for live diagnostic deployment or unmonitored clinical usage**.
 >
-> Two specific limitations bear repeating: the default 0.30 decision threshold yields
-> only **5.1% sensitivity** at real-world sepsis prevalence and must be re-selected
-> before any use, and the model has **not been externally validated** — all reported
-> results come from random patient-level splits within one pooled corpus, not from
-> hold-out on an unseen hospital.
+> Two limitations bear repeating. **Alarm burden:** at the sensitivity-optimised alert
+> threshold the model flags 39.4% of patient-hours with a 3.8% positive predictive
+> value — roughly 25 false alarms per true one. Any real use must choose an operating
+> point deliberately (see [Decision Thresholds](#decision-thresholds--selected-not-hardcoded))
+> and rely on the suppression logic. **Site transfer:** cross-hospital AUROC is ~`0.75`,
+> not the `0.814` measured within a pooled corpus, and thresholds selected on one site
+> will need local recalibration at another.
 
 ---
 

@@ -9,14 +9,17 @@
          hosts are contacted at runtime. See static/vendor/README.md. -->
     <!-- Google Fonts: Outfit (variable, weights 300–700) -->
     <link rel="preload" href="vendor/fonts/QGYvz_MVcBeNP4NJtEtq.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="vendor/outfit.css?v=6">
+    <link rel="stylesheet" href="vendor/outfit.css?v=11">
     <!-- Font Awesome Free 6.4.0 — solid style only (the only family this UI uses) -->
     <link rel="preload" href="vendor/webfonts/fa-solid-900.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="vendor/fontawesome.min.css?v=6">
-    <link rel="stylesheet" href="vendor/solid.min.css?v=6">
+    <link rel="stylesheet" href="vendor/fontawesome.min.css?v=11">
+    <link rel="stylesheet" href="vendor/solid.min.css?v=11">
     <!-- ?v= is a cache-busting version tag: bump it whenever style.css or
          client.js change, otherwise browsers keep serving the stale copy. -->
-    <link rel="stylesheet" href="style.css?v=6">
+    <link rel="stylesheet" href="style.css?v=11">
+    <!-- Visual theme layer. Restyles surfaces/type/colour only — layout rules,
+         element IDs and class names stay in style.css so behaviour is unchanged. -->
+    <link rel="stylesheet" href="theme.css?v=11">
 </head>
 <body class="layout-3col">
     <div class="glass-bg-layer"></div>
@@ -68,6 +71,18 @@
                         <i id="mute-icon" class="fa-solid fa-volume-up"></i>
                     </button>
                     <span class="tts-status-text">Voice Active</span>
+                </div>
+
+                <!-- Hands-free voice input: an alternative interaction channel to
+                     mouse/keyboard. Ordering commands still route through the normal
+                     confirmation dialog — voice never places an order on its own. -->
+                <div class="voice-input-control" id="voice-input-control">
+                    <button id="voice-listen-btn" class="icon-btn tooltip"
+                            data-tooltip="Voice commands (V) — say “help” for the list"
+                            aria-label="Toggle voice command listening" aria-pressed="false">
+                        <i id="voice-icon" class="fa-solid fa-microphone-slash"></i>
+                    </button>
+                    <span class="voice-status-text" id="voice-status-text">Voice Cmds Off</span>
                 </div>
                 
                 <button id="about-modal-trigger" class="text-btn outline-btn"><i class="fa-solid fa-info-circle"></i> Study Info</button>
@@ -575,7 +590,44 @@
     <!-- Toast notifications (replaces blocking window.alert) -->
     <div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite"></div>
 
+    <!-- Voice command feedback: shows what was heard and what it resolved to -->
+    <div id="voice-hud" class="voice-hud hidden" role="status" aria-live="polite">
+        <div class="voice-hud-pulse"><i class="fa-solid fa-microphone" aria-hidden="true"></i></div>
+        <div class="voice-hud-body">
+            <span class="voice-hud-label">Listening…</span>
+            <span class="voice-hud-transcript" id="voice-hud-transcript"></span>
+        </div>
+        <button id="voice-hud-close" class="voice-hud-close" aria-label="Stop listening">&times;</button>
+    </div>
+
+    <!-- Voice command reference -->
+    <div id="voice-help-modal" class="modal-overlay hidden" role="dialog" aria-modal="true"
+         aria-labelledby="voice-help-title">
+        <div class="modal-card action-modal-card">
+            <div class="modal-header">
+                <h2 id="voice-help-title"><i class="fa-solid fa-microphone" aria-hidden="true"></i> Voice Commands</h2>
+                <button id="voice-help-close" class="close-btn" aria-label="Close voice command list">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p class="section-desc">Press <kbd>V</kbd> or click the microphone to start listening. Say <strong>“help”</strong> at any time to reopen this list.</p>
+                <div class="voice-cmd-grid" id="voice-cmd-grid"></div>
+                <p class="section-desc" style="margin-top:0.8rem;">
+                    <i class="fa-solid fa-shield-halved"></i>
+                    Ordering and dismissal commands open the usual confirmation dialog —
+                    voice never places an order by itself. Say <strong>“confirm”</strong> to accept
+                    or <strong>“cancel”</strong> to dismiss.
+                </p>
+            </div>
+            <div class="modal-footer">
+                <button id="voice-help-ok" class="primary-btn compact-btn">Close</button>
+            </div>
+        </div>
+    </div>
+
     <!-- JS Logic -->
-    <script src="client.js?v=6"></script>
+    <script src="client.js?v=11"></script>
+    <!-- Voice command layer. Loaded after client.js so it reuses its element
+         references, toasts and usability logging. -->
+    <script src="voice.js?v=11"></script>
 </body>
 </html>

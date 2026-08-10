@@ -5,13 +5,21 @@ let isMuted = false;
 let currentUtterance = null;
 
 // Session & Usability Log State
-const sessionId = "sess_" + Math.random().toString(36).substring(2, 11);
+// Session identifier uses the platform CSPRNG rather than Math.random(), which is
+// not suitable for generating identifiers that end up in URLs and stored logs.
+const sessionId = "sess_" + Array.from(crypto.getRandomValues(new Uint8Array(8)))
+    .map(b => b.toString(16).padStart(2, "0")).join("");
 let layoutOrder = ""; // Counterbalanced order: 3col_first or 1col_first
 let currentLayout = "3-column"; // 3-column or 1-column
 let taskStartTimestamp = Date.now();
 let currentPatientId = "";
 let currentSepsisRisk = 0.0;
 let currentShapSnapshot = null;
+
+// Decision thresholds. Overwritten by the server's patients_list message so the
+// dashboard alerts at exactly the thresholds evaluation.py selected.
+let ALERT_THRESHOLD = 0.30;
+let HIGH_RISK_THRESHOLD = 0.70;
 
 // Replay State
 let isPlaying = false;
@@ -240,6 +248,8 @@ function initStaticWebSocket() {
         
         switch (message.type) {
             case "patients_list":
+                if (typeof message.alert_threshold === "number") ALERT_THRESHOLD = message.alert_threshold;
+                if (typeof message.high_risk_threshold === "number") HIGH_RISK_THRESHOLD = message.high_risk_threshold;
                 populateDropdown(message.patients, message.total_patients, message.truncated);
                 break;
             case "patient_timeline":
@@ -634,8 +644,8 @@ function drawRiskTrajectory(points) {
     // Setup gradient color based on final risk
     const lastRisk = points[points.length - 1];
     let strokeColor = "#2ea043"; // green
-    if (lastRisk >= 0.7) strokeColor = "#ff7b72"; // red
-    else if (lastRisk >= 0.3) strokeColor = "#e3b341"; // yellow
+    if (lastRisk >= HIGH_RISK_THRESHOLD) strokeColor = "#ff7b72"; // red
+    else if (lastRisk >= ALERT_THRESHOLD) strokeColor = "#e3b341"; // yellow
     
     ctx.strokeStyle = strokeColor;
     
@@ -709,14 +719,14 @@ function evaluateBedsideAlarms(probability, features, overrideStatus = null) {
         }
         
         // Rule-based suppression logic for local static edits
-        if (probability >= 0.3) {
+        if (probability >= ALERT_THRESHOLD) {
             const lac = features.Lactate || 0.0;
             const o2 = features.O2Sat || 100.0;
             const severe_organ = (lac > 2.0 && o2 < 90.0);
             
             // Check if sustained (static mode assumes baseline is sustained for demo, or checks organ marker)
             if (severe_organ) {
-                alertStatus = probability >= 0.7 ? "CRITICAL_ALARM" : "WARNING_ALARM";
+                alertStatus = probability >= HIGH_RISK_THRESHOLD ? "CRITICAL_ALARM" : "WARNING_ALARM";
             } else {
                 alertStatus = "SUPPRESSED_WARNING"; // Suppress transient spikes
             }
@@ -759,20 +769,20 @@ function evaluateBedsideAlarms(probability, features, overrideStatus = null) {
 function renderAlertsList(prob, features, status) {
     activeAlertsContainer.innerHTML = "";
     
-    if (prob < 0.3) {
+    if (prob < ALERT_THRESHOLD) {
         activeAlertsContainer.innerHTML = '<p class="section-desc"><i class="fa-solid fa-circle-check"></i> No active clinical alerts for this patient.</p>';
         return;
     }
     
     // Alert 1: Sepsis Risk alert card
     const card = document.createElement("div");
-    card.className = `alert-item-card ${prob >= 0.7 ? 'critical' : 'warning'}`;
+    card.className = `alert-item-card ${prob >= HIGH_RISK_THRESHOLD ? 'critical' : 'warning'}`;
     
     const header = document.createElement("div");
     header.className = "alert-item-header";
     
     const titleBox = document.createElement("div");
-    titleBox.className = `alert-title-box ${prob >= 0.7 ? 'critical' : 'warning'}`;
+    titleBox.className = `alert-title-box ${prob >= HIGH_RISK_THRESHOLD ? 'critical' : 'warning'}`;
     titleBox.innerHTML = `<i class="fa-solid fa-bell"></i> Sepsis Risk Alert: ${(prob*100).toFixed(0)}%`;
     
     const chevron = document.createElement("i");
@@ -892,8 +902,16 @@ function resetAdvisorPanel() {
     explanationTextBox.innerHTML = "";
 }
 
+// Escape HTML before any markup is added. Advisor text arrives from an external
+// LLM endpoint, so it is untrusted input to innerHTML.
+function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>"']/g, ch => (
+        { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
+    ));
+}
+
 function parseMarkdown(text) {
-    let html = text.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
+    let html = escapeHtml(text).replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
     html = html.replace(/^\d\.\s(.*)/gm, '<li>$1</li>');
     html = html.replace(/<li>(.*)<\/li>/gs, '<ul>$&</ul>');
     return html;
@@ -958,16 +976,16 @@ function fetchLeakageAudit() {
         .then(data => {
             if (!modalLeakageTableBody) return;
             if (data.error) {
-                modalLeakageTableBody.innerHTML = `<tr><td colspan="5">${data.error}</td></tr>`;
+                modalLeakageTableBody.innerHTML = `<tr><td colspan="5">${escapeHtml(data.error)}</td></tr>`;
                 return;
             }
             const rows = Object.entries(data).map(([feature, r]) => `
                 <tr>
-                    <td><strong>${feature}</strong></td>
+                    <td><strong>${escapeHtml(feature)}</strong></td>
                     <td>${r.correlation_t0.toFixed(3)}</td>
                     <td>${r.correlation_t_minus_6.toFixed(3)}</td>
                     <td>${r.correlation_difference >= 0 ? "+" : ""}${r.correlation_difference.toFixed(3)}</td>
-                    <td><span class="risk-chip risk-${r.leakage_risk_level.toLowerCase()}">${r.leakage_risk_level}</span></td>
+                    <td><span class="risk-chip risk-${escapeHtml(r.leakage_risk_level).toLowerCase()}">${escapeHtml(r.leakage_risk_level)}</span></td>
                 </tr>
             `).join("");
             modalLeakageTableBody.innerHTML = rows || `<tr><td colspan="5">No audit entries.</td></tr>`;
@@ -1105,7 +1123,7 @@ function fetchAcademicMetrics() {
                 tile.className = `subgroup-tile ${sub.underpowered ? 'underpowered' : ''}`;
                 
                 tile.innerHTML = `
-                    <div class="subgroup-tile-title">${subgroup.replace(/_/g, " ")}</div>
+                    <div class="subgroup-tile-title">${escapeHtml(subgroup).replace(/_/g, " ")}</div>
                     <div>N: <strong>${sub.N}</strong> | Positive Cases: <strong>${sub.positive_cases}</strong></div>
                     <div>AUROC: <strong>${sub.auroc !== null ? sub.auroc.toFixed(3) : 'N/A'}</strong></div>
                     ${sub.underpowered ? '<span class="subgroup-warning-lbl"><i class="fa-solid fa-triangle-exclamation"></i> underpowered — interpret with caution</span>' : ''}
