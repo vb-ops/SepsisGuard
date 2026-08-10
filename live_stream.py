@@ -10,7 +10,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 latency_log_path = os.path.join(BASE_DIR, "latency_log.jsonl")
 
 # Feature definitions and dataset access
-from dataset import features_info, feature_names, raw_to_clean, load_patient
+from dataset import features_info, feature_names, raw_to_clean, load_patient, pseudonymize
 
 class ReplayEngine:
     def __init__(self, patient_id, playback_speed=10, model=None, train_medians=None,
@@ -26,7 +26,9 @@ class ReplayEngine:
         
         # Load this patient's history only. In "full" mode this reads a single
         # .psv file rather than pulling the whole corpus into memory.
-        print(f"ReplayEngine: Loading history for patient {patient_id}...")
+        # Log a stable pseudonym, never the record identifier itself.
+        self.patient_pseudonym = pseudonymize(patient_id)
+        print(f"ReplayEngine: Loading history for {self.patient_pseudonym}...")
         self.patient_rows = load_patient(patient_id)
 
         self.total_hours = len(self.patient_rows)
@@ -163,7 +165,7 @@ class ReplayEngine:
         # Log latency
         log_entry = {
             "timestamp": time.time(),
-            "patient_id": self.patient_id,
+            "patient_pseudonym": self.patient_pseudonym,
             "hour": row_hour,
             "latency_ms": latency_ms
         }

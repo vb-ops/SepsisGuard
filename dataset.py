@@ -22,10 +22,32 @@ names, so "full" mode needs no column renaming at all.
 """
 
 import os
+import re
 import glob
 import json
+import hashlib
 import numpy as np
 import pandas as pd
+
+# Patient IDs are "<A|B>_<stem>" where the stem is the PSV filename. Because that stem
+# is used to build a filesystem path, and IDs arrive from the client over the WebSocket
+# URL, anything not matching this pattern is rejected before it reaches the filesystem.
+PATIENT_ID_RE = re.compile(r"^[AB]_p\d{1,10}$")
+
+
+def is_valid_patient_id(patient_id):
+    return isinstance(patient_id, str) and bool(PATIENT_ID_RE.match(patient_id))
+
+
+def pseudonymize(patient_id):
+    """
+    Short stable digest of a patient ID, for logs.
+
+    Log files persist outside the application, so they should not carry record
+    identifiers in clear text. The digest is stable, so per-patient grouping in
+    latency analysis still works, but it is not reversible.
+    """
+    return "pt_" + hashlib.sha256(str(patient_id).encode("utf-8")).hexdigest()[:12]
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -213,20 +235,30 @@ def load_patient(patient_id):
     In 'full' mode with no corpus loaded yet, this reads only that patient's
     file rather than pulling ~1.55M rows into memory.
     """
+    # Reject anything that is not a well-formed ID before it can reach the filesystem.
+    if not is_valid_patient_id(patient_id):
+        raise ValueError("Invalid patient ID.")
+
     if DATASET_MODE == "full" and _frame_memo is None and not os.path.exists(CACHE_PATH):
         for set_label, directory in resolve_psv_dirs():
             if not patient_id.startswith(f"{set_label[-1]}_"):
                 continue
             stem = patient_id.split("_", 1)[1]
             path = os.path.join(directory, f"{stem}.psv")
-            if os.path.exists(path):
-                return _read_psv(path, patient_id, set_label).sort_values("ICULOS")
-        raise ValueError(f"Patient ID {patient_id} not found under {PSV_ROOT}.")
+            # Defence in depth: even with a validated ID, confirm the resolved path
+            # really sits inside the intended set directory before opening it.
+            root = os.path.realpath(directory)
+            resolved = os.path.realpath(path)
+            if os.path.commonpath([root, resolved]) != root:
+                raise ValueError("Invalid patient ID.")
+            if os.path.exists(resolved):
+                return _read_psv(resolved, patient_id, set_label).sort_values("ICULOS")
+        raise ValueError("Patient ID not found.")
 
     frame = load_full_frame()
     rows = frame[frame["Patient ID"] == patient_id]
     if len(rows) == 0:
-        raise ValueError(f"Patient ID {patient_id} not found in the dataset.")
+        raise ValueError("Patient ID not found in the dataset.")
     return rows.sort_values("ICULOS")
 
 

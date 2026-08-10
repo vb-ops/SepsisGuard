@@ -45,6 +45,7 @@ os.makedirs(static_dir, exist_ok=True)
 from dataset import (
     features_info, feature_names, raw_to_clean,
     load_full_frame, load_patient, list_patient_ids, describe_source, DATASET_MODE,
+    is_valid_patient_id, pseudonymize,
 )
 from live_stream import ReplayEngine
 
@@ -103,6 +104,8 @@ PATIENT_LIST_LIMIT = int(os.environ.get("SEPSISGUARD_PATIENT_LIST_LIMIT", "1000"
 
 def get_patient_records(pid):
     """Return a patient's timeline as a list of plain dicts (None for missing)."""
+    if not is_valid_patient_id(pid):
+        return []
     cached = _patient_record_cache.get(pid)
     if cached is not None:
         return cached
@@ -563,8 +566,17 @@ async def websocket_endpoint(websocket: WebSocket):
 @app.websocket("/ws/live/{patient_id}")
 async def websocket_live_endpoint(websocket: WebSocket, patient_id: str, playback_speed: int = Query(10)):
     await websocket.accept()
-    print(f"Live WebSocket connected for patient {patient_id} at {playback_speed}x speed.")
-    
+
+    # Validate before the ID is used to locate a patient file.
+    if not is_valid_patient_id(patient_id):
+        await websocket.send_text(json.dumps({
+            "type": "live_error", "message": "Invalid patient ID."
+        }))
+        await websocket.close()
+        return
+
+    print(f"Live WebSocket connected for {pseudonymize(patient_id)} at {playback_speed}x speed.")
+
     try:
         # Initialize ReplayEngine
         engine = ReplayEngine(
@@ -593,7 +605,7 @@ async def websocket_live_endpoint(websocket: WebSocket, patient_id: str, playbac
         await websocket.send_text(json.dumps({"type": "live_complete", "patient_id": patient_id}))
         
     except WebSocketDisconnect:
-        print(f"Live WebSocket disconnected for patient {patient_id}.")
+        print(f"Live WebSocket disconnected for {pseudonymize(patient_id)}.")
     except Exception as e:
         print(f"Live WebSocket Error: {e}")
         try:
