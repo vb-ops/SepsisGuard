@@ -193,6 +193,119 @@ def leakage_audit(df_raw):
         
     return audit_results
 
+# 3b. Decision Threshold Selection
+#
+# The legacy 0.30 constant was inherited from the 232-patient sample, where sepsis
+# prevalence was 7.14%. On the full corpus (1.80% prevalence) the model's probabilities
+# sit much lower and a fixed 0.30 cut-off fires almost never — 5.1% sensitivity. Sepsis
+# screening prioritises sensitivity, so thresholds are now *selected against explicit
+# operating targets* rather than hardcoded.
+#
+# Selection happens on a validation split carved out of the training patients. Choosing
+# a threshold on the test set would make the reported operating point optimistic.
+TARGET_SENSITIVITY_ALERT = 0.85   # screening trigger: catch most septic hours
+TARGET_SENSITIVITY_HIGH = 0.50    # escalation trigger: fewer, higher-precision alarms
+LEGACY_THRESHOLD = 0.30           # kept only for before/after reporting
+
+
+def operating_point(y_true, y_score, threshold):
+    """Sensitivity / specificity / PPV / alert rate at a given threshold."""
+    from sklearn.metrics import confusion_matrix
+    y_hat = (y_score >= threshold).astype(int)
+    tn, fp, fn, tp = confusion_matrix(y_true, y_hat, labels=[0, 1]).ravel()
+    return {
+        "threshold": float(threshold),
+        "sensitivity": float(tp / (tp + fn)) if (tp + fn) else 0.0,
+        "specificity": float(tn / (tn + fp)) if (tn + fp) else 0.0,
+        "ppv": float(tp / (tp + fp)) if (tp + fp) else 0.0,
+        "npv": float(tn / (tn + fn)) if (tn + fn) else 0.0,
+        "alert_rate": float((tp + fp) / len(y_true)) if len(y_true) else 0.0,
+    }
+
+
+def select_threshold_for_sensitivity(y_true, y_score, target_sensitivity):
+    """
+    Highest threshold that still achieves >= target_sensitivity.
+
+    Taking the *highest* such threshold gives the best specificity among all
+    thresholds meeting the sensitivity requirement.
+    """
+    from sklearn.metrics import roc_curve
+    fpr, tpr, thresholds = roc_curve(y_true, y_score)
+    ok = np.where(tpr >= target_sensitivity)[0]
+    if len(ok) == 0:
+        return float(np.min(y_score))
+    # roc_curve returns thresholds in decreasing order; the first qualifying index
+    # is therefore the highest threshold meeting the target.
+    return float(thresholds[ok[0]])
+
+
+def select_thresholds(y_true, y_score):
+    """Pick alert/high thresholds plus Youden's J, all on validation data."""
+    from sklearn.metrics import roc_curve
+    fpr, tpr, thresholds = roc_curve(y_true, y_score)
+    youden = float(thresholds[int(np.argmax(tpr - fpr))])
+    alert = select_threshold_for_sensitivity(y_true, y_score, TARGET_SENSITIVITY_ALERT)
+    high = select_threshold_for_sensitivity(y_true, y_score, TARGET_SENSITIVITY_HIGH)
+    # Guarantee ordering even in degenerate cases
+    if high <= alert:
+        high = float(min(1.0, max(alert + 1e-6, youden)))
+    return {
+        "alert_threshold": alert,
+        "high_risk_threshold": high,
+        "youden_j_threshold": youden,
+        "target_sensitivity_alert": TARGET_SENSITIVITY_ALERT,
+        "target_sensitivity_high": TARGET_SENSITIVITY_HIGH,
+        "selected_on": "validation split held out from training patients",
+    }
+
+
+# 3c. External Validation (train on one hospital, test on the other)
+def external_validation(df_processed, features_columns, seed=42):
+    """
+    Train on Set A (Hospital A) and test on Set B (Hospital B), and vice versa.
+
+    This is a stronger generalisation claim than a random patient-level split within
+    one pooled corpus: the test hospital is never seen during training.
+    """
+    from sklearn.metrics import roc_auc_score, average_precision_score, brier_score_loss
+
+    results = {}
+    for train_set, test_set in [("Set A", "Set B"), ("Set B", "Set A")]:
+        tr = df_processed[df_processed["Dataset"] == train_set]
+        te = df_processed[df_processed["Dataset"] == test_set]
+        if len(tr) == 0 or len(te) == 0 or te["SepsisLabel"].nunique() < 2:
+            continue
+
+        model = lgb.train(
+            make_lgb_params(seed),
+            lgb.Dataset(tr[features_columns], label=tr["SepsisLabel"]),
+            num_boost_round=150,
+        )
+        y_true = te["SepsisLabel"].values
+        y_score = model.predict(te[features_columns])
+
+        key = f"train_{train_set.replace(' ', '')}_test_{test_set.replace(' ', '')}"
+        results[key] = {
+            "train_set": train_set,
+            "test_set": test_set,
+            "train_patients": int(tr["Patient ID"].nunique()),
+            "test_patients": int(te["Patient ID"].nunique()),
+            "train_rows": int(len(tr)),
+            "test_rows": int(len(te)),
+            "test_positive_rows": int(y_true.sum()),
+            "auroc": float(roc_auc_score(y_true, y_score)),
+            "auprc": float(average_precision_score(y_true, y_score)),
+            "brier_score": float(brier_score_loss(y_true, y_score)),
+        }
+        print(
+            f"  {train_set} -> {test_set}: AUROC {results[key]['auroc']:.4f} "
+            f"AUPRC {results[key]['auprc']:.4f} "
+            f"({results[key]['train_patients']:,} train / {results[key]['test_patients']:,} test patients)"
+        )
+    return results
+
+
 # 4. Stratified Patient-Level Split
 def stratified_patient_split(df, seed):
     # Find patient labels: ever got sepsis (1) or never (0)
@@ -259,9 +372,11 @@ def run_evaluation_pipeline():
         auprc = average_precision_score(y_te, y_pred)
         brier = brier_score_loss(y_te, y_pred)
         
-        # Sensitivity/Specificity at threshold 0.3
-        y_pred_class = (y_pred >= 0.3).astype(int)
-        tn, fp, fn, tp = confusion_matrix(y_te, y_pred_class).ravel()
+        # Sensitivity/Specificity at the legacy 0.30 constant. Retained across seeds
+        # only so the threshold problem is visible in the seed sweep too; the headline
+        # operating point comes from the selected alert threshold below.
+        y_pred_class = (y_pred >= LEGACY_THRESHOLD).astype(int)
+        tn, fp, fn, tp = confusion_matrix(y_te, y_pred_class, labels=[0, 1]).ravel()
         sens = float(tp / (tp + fn)) if (tp + fn) > 0 else 0.0
         spec = float(tn / (tn + fp)) if (tn + fp) > 0 else 0.0
         
@@ -315,10 +430,52 @@ def run_evaluation_pipeline():
     model_auprc = average_precision_score(y_te, y_pred)
     model_brier = brier_score_loss(y_te, y_pred)
 
-    # Sensitivity/Specificity at threshold 0.3 on the primary split
-    tn_p, fp_p, fn_p, tp_p = confusion_matrix(y_te, (y_pred >= 0.3).astype(int)).ravel()
-    primary_sens = float(tp_p / (tp_p + fn_p)) if (tp_p + fn_p) > 0 else 0.0
-    primary_spec = float(tn_p / (tn_p + fp_p)) if (tn_p + fp_p) > 0 else 0.0
+    # --- Decision threshold selection -------------------------------------------
+    # Carve a validation split out of the TRAINING patients, fit a model on the
+    # reduced training set, and choose thresholds on validation predictions. The
+    # test set is never used to pick the operating point.
+    print("Selecting decision thresholds on a held-out validation split...")
+    df_fit, df_val = stratified_patient_split(df_train, primary_seed)
+    val_model = lgb.train(
+        make_lgb_params(primary_seed),
+        lgb.Dataset(df_fit[features_columns], label=df_fit["SepsisLabel"]),
+        num_boost_round=150,
+    )
+    y_val = df_val["SepsisLabel"].values
+    y_val_pred = val_model.predict(df_val[features_columns])
+    thresholds = select_thresholds(y_val, y_val_pred)
+    thresholds["validation_patients"] = int(df_val["Patient ID"].nunique())
+    thresholds["validation_rows"] = int(len(df_val))
+    print(
+        f"  alert threshold    : {thresholds['alert_threshold']:.4f} "
+        f"(target sensitivity {TARGET_SENSITIVITY_ALERT:.0%})"
+    )
+    print(
+        f"  high-risk threshold: {thresholds['high_risk_threshold']:.4f} "
+        f"(target sensitivity {TARGET_SENSITIVITY_HIGH:.0%})"
+    )
+
+    # Operating points on the TEST set at each threshold
+    operating_points = {
+        "alert": operating_point(y_te.values, y_pred, thresholds["alert_threshold"]),
+        "high_risk": operating_point(y_te.values, y_pred, thresholds["high_risk_threshold"]),
+        "youden_j": operating_point(y_te.values, y_pred, thresholds["youden_j_threshold"]),
+        "legacy_0.30": operating_point(y_te.values, y_pred, LEGACY_THRESHOLD),
+    }
+    for name, op in operating_points.items():
+        print(
+            f"  [{name:11}] thr={op['threshold']:.4f} "
+            f"sens={op['sensitivity']:.1%} spec={op['specificity']:.1%} "
+            f"PPV={op['ppv']:.1%} alert_rate={op['alert_rate']:.1%}"
+        )
+
+    # Headline sensitivity/specificity now report the SELECTED alert threshold
+    primary_sens = operating_points["alert"]["sensitivity"]
+    primary_spec = operating_points["alert"]["specificity"]
+
+    # --- External validation (hospital hold-out) ---------------------------------
+    print("Running external validation (train on one hospital, test on the other)...")
+    external = external_validation(df_processed, features_columns, seed=primary_seed)
 
     qsofa_auroc = roc_auc_score(y_te, y_qsofa)
     qsofa_auprc = average_precision_score(y_te, y_qsofa)
@@ -547,8 +704,8 @@ def run_evaluation_pipeline():
             "auprc_95_ci": ci_model_auprc,
             "brier_score": float(model_brier),
             "brier_95_ci": ci_model_brier,
-            "sensitivity_at_0.3": primary_sens,
-            "specificity_at_0.3": primary_spec
+            "sensitivity_at_alert_threshold": primary_sens,
+            "specificity_at_alert_threshold": primary_spec
         },
         "baseline_comparison": {
             "qsofa": {
@@ -568,6 +725,9 @@ def run_evaluation_pipeline():
                 "auroc_difference_95_ci": ci_diff_news2
             }
         },
+        "decision_thresholds": thresholds,
+        "operating_points": operating_points,
+        "external_validation": external,
         "subgroups": subgroup_metrics,
         "xai_verification": {
             "shap_top_5": top_5_shap,
@@ -596,7 +756,9 @@ def run_evaluation_pipeline():
         "imputation_strategy": "Patient-level forward-fill, followed by median fallback, with missingness-indicator flags",
         "split_seed": primary_seed,
         "model_seed": primary_lgb_params["seed"],
-        "hyperparameters": primary_lgb_params
+        "hyperparameters": primary_lgb_params,
+        # Runtime reads these instead of hardcoding 0.30 / 0.70
+        "decision_thresholds": thresholds,
     }
     
     with open(run_config_path, "w") as f:

@@ -13,6 +13,11 @@ let currentPatientId = "";
 let currentSepsisRisk = 0.0;
 let currentShapSnapshot = null;
 
+// Decision thresholds. Overwritten by the server's patients_list message so the
+// dashboard alerts at exactly the thresholds evaluation.py selected.
+let ALERT_THRESHOLD = 0.30;
+let HIGH_RISK_THRESHOLD = 0.70;
+
 // Replay State
 let isPlaying = false;
 let liveTimelineData = [];
@@ -240,6 +245,8 @@ function initStaticWebSocket() {
         
         switch (message.type) {
             case "patients_list":
+                if (typeof message.alert_threshold === "number") ALERT_THRESHOLD = message.alert_threshold;
+                if (typeof message.high_risk_threshold === "number") HIGH_RISK_THRESHOLD = message.high_risk_threshold;
                 populateDropdown(message.patients, message.total_patients, message.truncated);
                 break;
             case "patient_timeline":
@@ -634,8 +641,8 @@ function drawRiskTrajectory(points) {
     // Setup gradient color based on final risk
     const lastRisk = points[points.length - 1];
     let strokeColor = "#2ea043"; // green
-    if (lastRisk >= 0.7) strokeColor = "#ff7b72"; // red
-    else if (lastRisk >= 0.3) strokeColor = "#e3b341"; // yellow
+    if (lastRisk >= HIGH_RISK_THRESHOLD) strokeColor = "#ff7b72"; // red
+    else if (lastRisk >= ALERT_THRESHOLD) strokeColor = "#e3b341"; // yellow
     
     ctx.strokeStyle = strokeColor;
     
@@ -709,14 +716,14 @@ function evaluateBedsideAlarms(probability, features, overrideStatus = null) {
         }
         
         // Rule-based suppression logic for local static edits
-        if (probability >= 0.3) {
+        if (probability >= ALERT_THRESHOLD) {
             const lac = features.Lactate || 0.0;
             const o2 = features.O2Sat || 100.0;
             const severe_organ = (lac > 2.0 && o2 < 90.0);
             
             // Check if sustained (static mode assumes baseline is sustained for demo, or checks organ marker)
             if (severe_organ) {
-                alertStatus = probability >= 0.7 ? "CRITICAL_ALARM" : "WARNING_ALARM";
+                alertStatus = probability >= HIGH_RISK_THRESHOLD ? "CRITICAL_ALARM" : "WARNING_ALARM";
             } else {
                 alertStatus = "SUPPRESSED_WARNING"; // Suppress transient spikes
             }
@@ -759,20 +766,20 @@ function evaluateBedsideAlarms(probability, features, overrideStatus = null) {
 function renderAlertsList(prob, features, status) {
     activeAlertsContainer.innerHTML = "";
     
-    if (prob < 0.3) {
+    if (prob < ALERT_THRESHOLD) {
         activeAlertsContainer.innerHTML = '<p class="section-desc"><i class="fa-solid fa-circle-check"></i> No active clinical alerts for this patient.</p>';
         return;
     }
     
     // Alert 1: Sepsis Risk alert card
     const card = document.createElement("div");
-    card.className = `alert-item-card ${prob >= 0.7 ? 'critical' : 'warning'}`;
+    card.className = `alert-item-card ${prob >= HIGH_RISK_THRESHOLD ? 'critical' : 'warning'}`;
     
     const header = document.createElement("div");
     header.className = "alert-item-header";
     
     const titleBox = document.createElement("div");
-    titleBox.className = `alert-title-box ${prob >= 0.7 ? 'critical' : 'warning'}`;
+    titleBox.className = `alert-title-box ${prob >= HIGH_RISK_THRESHOLD ? 'critical' : 'warning'}`;
     titleBox.innerHTML = `<i class="fa-solid fa-bell"></i> Sepsis Risk Alert: ${(prob*100).toFixed(0)}%`;
     
     const chevron = document.createElement("i");

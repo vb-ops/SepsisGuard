@@ -37,8 +37,8 @@
             0.016743807859380722,
             0.017552316225576625
         ],
-        "sensitivity_at_0.3": 0.05060327750765352,
-        "specificity_at_0.3": 0.9962589157063462
+        "sensitivity_at_alert_threshold": 0.8303619665045922,
+        "specificity_at_alert_threshold": 0.6142141599223684
     },
     "baseline_comparison": {
         "qsofa": {
@@ -68,6 +68,76 @@
                 0.18169755526263978,
                 0.19758436213078004
             ]
+        }
+    },
+    "decision_thresholds": {
+        "alert_threshold": 0.010900849054770389,
+        "high_risk_threshold": 0.04158207816165758,
+        "youden_j_threshold": 0.016172912428049812,
+        "target_sensitivity_alert": 0.85,
+        "target_sensitivity_high": 0.5,
+        "selected_on": "validation split held out from training patients",
+        "validation_patients": 6454,
+        "validation_rows": 248648
+    },
+    "operating_points": {
+        "alert": {
+            "threshold": 0.010900849054770389,
+            "sensitivity": 0.8303619665045922,
+            "specificity": 0.6142141599223684,
+            "ppv": 0.03758405673065167,
+            "npv": 0.995013999968242,
+            "alert_rate": 0.39370824160660306
+        },
+        "high_risk": {
+            "threshold": 0.04158207816165758,
+            "sensitivity": 0.47559877543670087,
+            "specificity": 0.9138112990547635,
+            "ppv": 0.09100620261888352,
+            "npv": 0.9896954641641366,
+            "alert_rate": 0.09312803660939496
+        },
+        "youden_j": {
+            "threshold": 0.016172912428049812,
+            "sensitivity": 0.7201512695840087,
+            "specificity": 0.7476156713857695,
+            "ppv": 0.049222096400965,
+            "npv": 0.9932543299908843,
+            "alert_rate": 0.2607199933250752
+        },
+        "legacy_0.30": {
+            "threshold": 0.3,
+            "sensitivity": 0.05060327750765352,
+            "specificity": 0.9962589157063462,
+            "ppv": 0.197054698457223,
+            "npv": 0.9830038557262047,
+            "alert_rate": 0.004576174369572613
+        }
+    },
+    "external_validation": {
+        "train_SetA_test_SetB": {
+            "train_set": "Set A",
+            "test_set": "Set B",
+            "train_patients": 20336,
+            "test_patients": 20000,
+            "train_rows": 790215,
+            "test_rows": 761995,
+            "test_positive_rows": 10780,
+            "auroc": 0.7466143200519796,
+            "auprc": 0.06526250523354364,
+            "brier_score": 0.014248610799651638
+        },
+        "train_SetB_test_SetA": {
+            "train_set": "Set B",
+            "test_set": "Set A",
+            "train_patients": 20000,
+            "test_patients": 20336,
+            "train_rows": 761995,
+            "test_rows": 790215,
+            "test_positive_rows": 17136,
+            "auroc": 0.7490271604257286,
+            "auprc": 0.07408662368455292,
+            "brier_score": 0.02271293750658363
         }
     },
     "subgroups": {
