@@ -1,0 +1,153 @@
+{
+    "metadata": {
+        "dataset_mode": "full",
+        "sample_label": "Full PhysioNet/CinC 2019 corpus (training sets A+B)",
+        "source": "C:\\Users\\kprat\\OneDrive\\Desktop\\SepsisGuard\\SepsisGuard-main\\data\\physionet2019",
+        "set_directories": [
+            "C:\\Users\\kprat\\OneDrive\\Desktop\\SepsisGuard\\SepsisGuard-main\\data\\physionet2019\\training_setA",
+            "C:\\Users\\kprat\\OneDrive\\Desktop\\SepsisGuard\\SepsisGuard-main\\data\\physionet2019\\training_setB"
+        ],
+        "total_rows": 1552210,
+        "total_patients": 40336,
+        "ever_sepsis_patients": 2932,
+        "warning": "Unpaired CI width compared against paired CI width is invalid. Paired bootstrap active.",
+        "simplified_qsofa_threshold": "Simplified qSOFA >= 2",
+        "simplified_qsofa_citation": "Seymour et al. 2016 (JAMA)",
+        "simplified_news2_threshold": "Simplified NEWS2 >= 5",
+        "simplified_news2_citation": "Royal College of Physicians 2017 NEWS2",
+        "primary_seed": 42,
+        "split_seed": 42,
+        "model_seed": 42,
+        "train_size": 1240596,
+        "test_size": 311614
+    },
+    "model_performance": {
+        "auroc": 0.8138438144741827,
+        "auroc_95_ci": [
+            0.8080783117436738,
+            0.8195220897688081
+        ],
+        "auprc": 0.09908787951879283,
+        "auprc_95_ci": [
+            0.0937976889119009,
+            0.10468198230751849
+        ],
+        "brier_score": 0.0171368445622242,
+        "brier_95_ci": [
+            0.016743807859380722,
+            0.017552316225576625
+        ],
+        "sensitivity_at_0.3": 0.05060327750765352,
+        "specificity_at_0.3": 0.9962589157063462
+    },
+    "baseline_comparison": {
+        "qsofa": {
+            "auroc": 0.5792314427552563,
+            "auroc_95_ci": [
+                0.5724183148940702,
+                0.5859339329675404
+            ],
+            "auprc": 0.02242022641805433,
+            "auroc_difference_raw_p_value": 0.0,
+            "auroc_difference_adjusted_p_value": 0.0,
+            "auroc_difference_95_ci": [
+                0.22679691445389397,
+                0.24153203956872868
+            ]
+        },
+        "news2": {
+            "auroc": 0.6242701054922655,
+            "auroc_95_ci": [
+                0.6166768405067051,
+                0.6315906707274822
+            ],
+            "auprc": 0.028909188374065174,
+            "auroc_difference_raw_p_value": 0.0,
+            "auroc_difference_adjusted_p_value": 0.0,
+            "auroc_difference_95_ci": [
+                0.18169755526263978,
+                0.19758436213078004
+            ]
+        }
+    },
+    "subgroups": {
+        "Age_Under_65": {
+            "N": 159716,
+            "positive_cases": 2861,
+            "underpowered": false,
+            "auroc": 0.8144180651775328,
+            "auprc": 0.09792919200554094,
+            "auroc_95_ci": [
+                0.8068307136622559,
+                0.8232291663886602
+            ],
+            "raw_p_value_vs_qsofa": 0.0,
+            "adjusted_p_value_vs_qsofa": 0.0
+        },
+        "Age_Over_Equal_65": {
+            "N": 151898,
+            "positive_cases": 2692,
+            "underpowered": false,
+            "auroc": 0.813181707813279,
+            "auprc": 0.10216681472613255,
+            "auroc_95_ci": [
+                0.8061486203317022,
+                0.8214762126037786
+            ],
+            "raw_p_value_vs_qsofa": 0.0,
+            "adjusted_p_value_vs_qsofa": 0.0
+        },
+        "Sex_Female": {
+            "N": 137052,
+            "positive_cases": 2226,
+            "underpowered": false,
+            "auroc": 0.8184604168330152,
+            "auprc": 0.10519004683909104,
+            "auroc_95_ci": [
+                0.8096940434416446,
+                0.8268236139962971
+            ],
+            "raw_p_value_vs_qsofa": 0.0,
+            "adjusted_p_value_vs_qsofa": 0.0
+        },
+        "Sex_Male": {
+            "N": 174562,
+            "positive_cases": 3327,
+            "underpowered": false,
+            "auroc": 0.8100086353518936,
+            "auprc": 0.09620354663169758,
+            "auroc_95_ci": [
+                0.8023400105171037,
+                0.8166776514212775
+            ],
+            "raw_p_value_vs_qsofa": 0.0,
+            "adjusted_p_value_vs_qsofa": 0.0
+        }
+    },
+    "xai_verification": {
+        "shap_top_5": [
+            "ICULOS",
+            "HospAdmTime",
+            "Temp",
+            "HR",
+            "WBC"
+        ],
+        "cohens_d_top_5": [
+            "Lactate",
+            "O2Sat",
+            "Creatinine",
+            "Bilirubin_total",
+            "WBC"
+        ],
+        "plausibility_agreement": [
+            "WBC"
+        ],
+        "plausibility_disagreement": [
+            "Lactate",
+            "O2Sat",
+            "Creatinine",
+            "Bilirubin_total"
+        ],
+        "shap_stability_score": 0.8021606254442075
+    }
+}

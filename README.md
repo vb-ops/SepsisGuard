@@ -5,7 +5,11 @@
 [![LightGBM](https://img.shields.io/badge/LightGBM-4.3%2B-orange.svg)](https://lightgbm.readthedocs.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**SepsisGuard** is an AI-driven clinical decision support system (CDSS) prototype for early sepsis detection in intensive care unit (ICU) patients. Built on a sample of the **PhysioNet/CinC Challenge 2019 dataset**, it combines a native missing-value LightGBM classifier with an interactive Human-Computer Interaction (HCI) optimized web dashboard, real-time WebSocket streaming, local SHAP explainability, alarm fatigue suppression, and automated clinical usability logging.
+**SepsisGuard** is an AI-driven clinical decision support system (CDSS) prototype for early sepsis detection in intensive care unit (ICU) patients. Built on the **PhysioNet/CinC Challenge 2019 dataset**, it combines a native missing-value LightGBM classifier with an interactive Human-Computer Interaction (HCI) optimized web dashboard, real-time WebSocket streaming, local SHAP explainability, alarm fatigue suppression, and automated clinical usability logging.
+
+It runs against either a bundled 232-patient sample (default, for fast setup) or the
+complete 40,336-patient corpus. **Headline results below are from the full corpus:
+AUROC `0.814`, significantly ahead of both simplified NEWS2 and qSOFA.**
 
 ---
 
@@ -85,64 +89,149 @@ reproduce all 65 numeric fields in `metrics_summary.json` bit-for-bit.
 Both `SEPSISGUARD_DATASET_MODE` and `SEPSISGUARD_PSV_ROOT` are listed with every other
 setting under [Environment Variables](#-environment-variables-all-optional).
 
-### Expected result when you scale up
+### What actually happened when we scaled up
 
-AUROC will very likely **drop** from `0.943` into roughly the `0.75–0.85` range. High
-discrimination measured over 30 ever-sepsis patients is optimistic; a lower number on
-~40,000 patients is the more trustworthy result. Two things become possible only at
-full scale:
+This has now been run. The full corpus (1,552,210 rows / 40,336 patients) gives
+**AUROC `0.814`**, down from `0.943` on the sample — as expected, and the more
+trustworthy figure. See [Model & Evaluation Results](#-model--evaluation-results)
+for the full numbers, including two findings the sample got wrong:
 
-- **External validation** — train on Set A (Hospital A), test on Set B (Hospital B), rather than a random split within one pooled sample.
-- **A decisive NEWS2 comparison** — the current `p = 0.160` reflects a test split containing roughly 6 septic patients, not genuine equivalence.
+- The model **does** significantly outperform NEWS2 (`p < 0.001`), reversing the
+  sample's `p = 0.160`.
+- The inherited **0.30 decision threshold collapses to 5.1% sensitivity** at real
+  prevalence and must be re-selected.
+
+Results for both modes are kept side by side — `metrics_summary.json` (sample) and
+`metrics_summary_full.json` (full corpus) — so neither overwrites the other, and the
+dashboard always serves the set matching the mode it is running in.
+
+Still outstanding at full scale:
+
+- **External validation** — train on Set A (Hospital A), test on Set B (Hospital B), rather than a random split within one pooled corpus. The data now supports this; the pipeline does not implement it yet.
 
 ---
 
 ## 📊 Model & Evaluation Results
 
-Primary run: patient-level stratified 80/20 split (split seed 42, model seed 42; 185 train / 47 test patients; 8,018 / 1,982 rows), 1,000 paired bootstrap resamples. Regenerate with `python evaluation.py`; all values below are read directly from `metrics_summary.json`.
+**Headline results are from the full PhysioNet/CinC 2019 corpus** — 1,552,210 rows across
+40,336 patients, 2,932 of whom develop sepsis. Patient-level stratified 80/20 split
+(split seed 42, model seed 42; 32,268 train / 8,068 test patients; 1,240,596 / 311,614 rows),
+1,000 paired bootstrap resamples.
+
+Reproduce with:
+
+```bash
+SEPSISGUARD_DATASET_MODE=full python evaluation.py
+```
+
+All values below are read directly from `metrics_summary_full.json`. The sample-mode
+equivalents live in `metrics_summary.json` and are shown alongside for comparison,
+because the difference between them is itself one of this project's findings.
 
 ### Discrimination
 
 | Metric | LightGBM (SepsisGuard) | Simplified NEWS2 | Simplified qSOFA |
 |---|---|---|---|
-| **AUROC (95% CI)** | **`0.943 (0.915–0.965)`** | `0.928 (0.901–0.952)` | `0.831 (0.794–0.863)` |
-| **AUPRC (95% CI)** | **`0.870 (0.824–0.912)`** | `0.778` | `0.430` |
-| **Brier Score** | **`0.018 (0.014–0.024)`** | — | — |
+| **AUROC (95% CI)** | **`0.814 (0.808–0.820)`** | `0.624 (0.617–0.632)` | `0.579 (0.572–0.586)` |
+| **AUPRC (95% CI)** | **`0.099 (0.094–0.105)`** | `0.029` | `0.022` |
+| **Brier Score** | **`0.017 (0.017–0.018)`** | — | — |
 
-Across the 5 evaluation seeds `[42, 100, 2026, 999, 123]`, mean AUROC is `0.931 ± 0.010` and mean AUPRC is `0.849 ± 0.011`.
+Across the 5 evaluation seeds `[42, 100, 2026, 999, 123]`, mean AUROC is
+`0.821 ± 0.006` and mean AUPRC is `0.098 ± 0.002`.
+
+> **Reading AUPRC correctly.** AUPRC is prevalence-dependent and is *not* comparable
+> across the two datasets. Sepsis prevalence is **1.80%** in the full corpus versus
+> **7.14%** in the sample, so the random-chance AUPRC baseline differs accordingly:
+>
+> | | Prevalence (chance AUPRC) | Model AUPRC | Lift over chance |
+> |---|---|---|---|
+> | Full corpus | `0.018` | `0.099` | **5.5×** |
+> | Sample | `0.071` | `0.870` | 12.2× |
+>
+> Quoting `0.870 → 0.099` as a tenfold collapse would be wrong. Real discrimination
+> roughly halved; the rest of the change is the shift in class balance.
 
 ### Comparison Against Clinical Baselines
 
 | Comparison | AUROC Difference (95% CI) | Adjusted p-value | Conclusion |
 |---|---|---|---|
-| SepsisGuard vs. Simplified qSOFA | `+0.111 (0.081 – 0.144)` | `< 0.001` | **Significant improvement** |
-| SepsisGuard vs. Simplified NEWS2 | `+0.014 (−0.007 – 0.038)` | `0.160` | **No significant difference** |
+| SepsisGuard vs. Simplified qSOFA | `+0.235 (0.227 – 0.242)` | `< 0.001` | **Significant improvement** |
+| SepsisGuard vs. Simplified NEWS2 | `+0.190 (0.182 – 0.198)` | `< 0.001` | **Significant improvement** |
 
-> **Honest reading of this result:** SepsisGuard clearly outperforms simplified qSOFA. It does **not** outperform simplified NEWS2 on this sample — the difference CI straddles zero and the p-value is nowhere near significance. Any writeup should state this plainly rather than claiming superiority over both baselines.
+> **This reverses the sample-mode conclusion.** On the 232-patient sample, SepsisGuard
+> showed *no significant difference* from simplified NEWS2 (`+0.014`, CI `−0.007 – 0.038`,
+> `p = 0.160`). On the full corpus it beats NEWS2 by `+0.190` with a CI nowhere near zero.
+>
+> The cause is that **the sample flattered the baselines far more than it flattered the
+> model.** Moving to the full corpus, NEWS2's AUROC fell from `0.928` to `0.624` and
+> qSOFA's from `0.831` to `0.579`, while the model fell only from `0.943` to `0.814`.
+> A 232-patient sample was not remotely enough to rank these three predictors.
 
 *p-values use two-sided paired bootstrap with Holm-Bonferroni correction across 6 comparisons. With 1,000 resamples the smallest resolvable p-value is `0.001`; comparisons reported as `< 0.001` hit that floor and cannot be quoted more precisely (e.g. as `1e-12`).*
 
-### Operating Point (threshold = 0.30)
+### ⚠️ Operating Point — the 0.30 threshold does not transfer
 
-| Sensitivity | Specificity |
-|---|---|
-| `77.4%` | `99.9%` |
+| Threshold 0.30 | Full corpus | Sample |
+|---|---|---|
+| **Sensitivity** | **`5.1%`** | `77.4%` |
+| **Specificity** | `99.6%` | `99.9%` |
+
+**At the inherited 0.30 threshold the model detects only 5% of septic patient-hours on
+real-world prevalence.** This is not a modelling failure — AUROC of `0.814` shows the
+ranking is sound — it is a **calibration/threshold failure**. The threshold was chosen
+against a sample with 7.14% prevalence; at the true 1.80% the model's probabilities sit
+far lower, so a fixed 0.30 cut-off almost never fires.
+
+Any deployment or write-up must **re-select the operating threshold on the full corpus**
+against an explicit sensitivity target (sepsis screening normally prioritises
+sensitivity over specificity). The alarm-suppression logic inherits the same 0.30
+constant and needs re-tuning with it.
 
 ### Subgroup Performance (AUROC)
 
+Every subgroup is now well-powered — 2,226–3,327 positive cases each, versus 57–102 on
+the sample — so these are the first subgroup numbers worth interpreting.
+
 | Subgroup | N rows | Positive cases | AUROC (95% CI) |
 |---|---|---|---|
-| Age < 65 | 1,019 | 85 | `0.931 (0.888–0.967)` |
-| Age ≥ 65 | 963 | 74 | `0.952 (0.916–0.986)` |
-| Female | 1,318 | 57 | `0.950 (0.909–0.984)` |
-| Male | 664 | 102 | `0.936 (0.899–0.966)` |
+| Age < 65 | 159,716 | 2,861 | `0.814 (0.807–0.823)` |
+| Age ≥ 65 | 151,898 | 2,692 | `0.813 (0.806–0.821)` |
+| Female | 137,052 | 2,226 | `0.819 (0.810–0.827)` |
+| Male | 174,562 | 3,327 | `0.810 (0.802–0.817)` |
+
+Performance is essentially uniform across age and sex (spread of `0.009` AUROC, with
+overlapping CIs) — no evidence of subgroup disparity at this scale.
 
 ### Explainability Verification
 
-- **SHAP top-5 features**: Lactate, ICULOS, WBC, O₂Sat, Glucose
+- **SHAP top-5 features**: ICULOS, HospAdmTime, Temp, HR, WBC
 - **Cohen's *d* top-5 (from workbook)**: Lactate, O₂Sat, Creatinine, Bilirubin_total, WBC
-- **Agreement**: 3 of 5 (Lactate, WBC, O₂Sat). Creatinine and Bilirubin_total rank highly by effect size but not by SHAP.
-- **SHAP stability** (mean Spearman rank-correlation under 1% σ input noise): `0.887`
+- **Agreement**: 1 of 5 (WBC only)
+- **SHAP stability** (mean Spearman rank-correlation under 1% σ input noise): `0.802`
+
+> **Worth investigating:** the two strongest attributions on the full corpus are
+> **ICULOS** (hours since ICU admission) and **HospAdmTime** (hospital→ICU delay) —
+> both *timing* variables rather than physiology. On the sample, Lactate led instead.
+> A model leaning primarily on how long a patient has been in the ICU is capturing a
+> real epidemiological signal, but it is much weaker clinical justification than
+> lactate or oxygenation, and it is worth confirming it is not a dataset artefact.
+
+### Sample vs. Full Corpus — why the difference matters
+
+| | Sample (232 patients) | Full corpus (40,336 patients) |
+|---|---|---|
+| Ever-sepsis patients | 30 | 2,932 |
+| Model AUROC | `0.943 (0.915–0.965)` | `0.814 (0.808–0.820)` |
+| CI width | `0.050` | `0.012` |
+| Seed spread (AUROC std) | `± 0.010` | `± 0.006` |
+| NEWS2 verdict | no significant difference | **model wins, `p < 0.001`** |
+| Leakage audit | all six features **Medium** risk | all six features **Low** risk |
+
+The sample did not merely produce noisier numbers — it produced **different conclusions**.
+It overstated performance, understated the model's advantage over NEWS2, and flagged
+label-leakage risk that disappears entirely at scale (e.g. O₂Sat's t=0 correlation with
+the label falls from `−0.555` to `−0.009`). This is the clearest argument in the project
+for evaluating on the full corpus.
 
 ### Seeding & Reproducibility
 
@@ -170,9 +259,12 @@ SepsisGuard/
 ├── app.py                   # FastAPI server & REST/WebSocket routes
 ├── evaluation.py            # Retrospective metrics & bootstrap pipeline
 ├── live_stream.py           # ReplayEngine for streaming live patient timelines
-├── metrics_summary.json     # Generated: performance metrics, CIs, subgroups, XAI
+├── metrics_summary.json     # Generated (sample mode): metrics, CIs, subgroups, XAI
+├── metrics_summary_full.json# Generated (full mode): same, on all 40,336 patients
 ├── run_config.json          # Generated: split sizes, features, hyperparameters
+├── run_config_full.json     # Generated: full-mode equivalent
 ├── leakage_audit.json       # Generated: SOFA-feature label leakage audit
+├── leakage_audit_full.json  # Generated: full-mode equivalent
 ├── session_logs.jsonl       # Generated: anonymized usability study events
 ├── latency_log.jsonl        # Generated: end-to-end inference latency samples
 ├── requirements.txt         # Project Python dependencies
@@ -182,9 +274,14 @@ SepsisGuard/
 ```
 
 Generated files (`*.json`, `*.jsonl`, `data/_full_corpus_cache.parquet`) are produced
-by running the pipeline. The three JSON summaries are committed so the dashboard has
-metrics to display on a fresh clone without a full evaluation run first; the `.jsonl`
-logs and the Parquet cache are git-ignored.
+by running the pipeline. The JSON summaries are committed so the dashboard has metrics
+to display on a fresh clone without a full evaluation run first; the `.jsonl` logs and
+the Parquet cache are git-ignored.
+
+**Result files are per-mode.** A `full` run writes `*_full.json` and never overwrites
+the sample results, and `app.py` serves whichever set matches the mode it is running
+in — so the dashboard can never display full-corpus metrics beside a sample-trained
+model.
 
 ---
 
@@ -439,7 +536,13 @@ On Windows PowerShell use `$env:OPENAI_API_KEY = "..."` instead of `export`.
 
 ## 🛡️ Disclaimer & Research Notice
 
-> **IMPORTANT**: SepsisGuard is a research prototype developed for algorithm validation, XAI evaluation, and human-factors clinical simulation. It is trained on a retrospective data sample of 232 patients and is **not cleared for live diagnostic deployment or unmonitored clinical usage**.
+> **IMPORTANT**: SepsisGuard is a research prototype developed for algorithm validation, XAI evaluation, and human-factors clinical simulation. It is trained on retrospective data and is **not cleared for live diagnostic deployment or unmonitored clinical usage**.
+>
+> Two specific limitations bear repeating: the default 0.30 decision threshold yields
+> only **5.1% sensitivity** at real-world sepsis prevalence and must be re-selected
+> before any use, and the model has **not been externally validated** — all reported
+> results come from random patient-level splits within one pooled corpus, not from
+> hold-out on an unseen hospital.
 
 ---
 
