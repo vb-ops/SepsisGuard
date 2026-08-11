@@ -633,3 +633,12 @@ a:focus-visible,
 @media (prefers-reduced-motion: reduce) {
     .voice-hud-pulse { animation: none; }
 }
+
+/* Voice unavailable (e.g. offline — browser speech recognition is cloud-based) */
+.voice-input-control.unavailable {
+    border-color: rgba(255, 176, 32, 0.35);
+    background: rgba(255, 176, 32, 0.06);
+}
+
+.voice-input-control.unavailable .icon-btn { color: var(--warn); }
+.voice-input-control.unavailable .voice-status-text { color: var(--warn); }

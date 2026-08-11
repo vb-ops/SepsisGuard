@@ -48,6 +48,7 @@ from dataset import (
     is_valid_patient_id, pseudonymize,
 )
 from live_stream import ReplayEngine
+import voice_engine
 
 # 1. Check/Run Retrospective evaluation on Startup
 print("Checking for precomputed metrics...")
@@ -219,6 +220,67 @@ async def log_usability_event(payload: EventLogPayload):
         f.write(json.dumps(log_entry) + "\n")
         
     return JSONResponse(content={"status": "success", "message": "Usability log event stored successfully"})
+
+@app.get("/api/voice_status")
+async def get_voice_status():
+    """
+    Tells the dashboard whether speech recognition can run locally.
+
+    The browser's own SpeechRecognition is cloud-based and fails offline, so the
+    client uses this to decide which engine to use.
+    """
+    available = voice_engine.is_available()
+    return JSONResponse(content={
+        "local_available": available,
+        "sample_rate": voice_engine.SAMPLE_RATE,
+        "model": voice_engine.MODEL_NAME if available else None,
+        "reason": None if available else voice_engine.unavailable_reason(),
+    })
+
+
+@app.websocket("/ws/voice")
+async def websocket_voice(websocket: WebSocket):
+    """
+    Offline speech recognition. The client streams 16 kHz mono 16-bit PCM; each
+    finalised utterance comes back as a transcript. Audio never leaves the machine.
+    """
+    await websocket.accept()
+
+    if not voice_engine.is_available():
+        await websocket.send_text(json.dumps({
+            "type": "voice_unavailable", "reason": voice_engine.unavailable_reason()
+        }))
+        await websocket.close()
+        return
+
+    try:
+        transcriber = await asyncio.to_thread(voice_engine.Transcriber)
+    except Exception as exc:
+        await websocket.send_text(json.dumps({"type": "voice_unavailable", "reason": str(exc)}))
+        await websocket.close()
+        return
+
+    await websocket.send_text(json.dumps({
+        "type": "voice_ready", "model": voice_engine.MODEL_NAME
+    }))
+    print("Voice WebSocket connected (offline recognition).")
+
+    try:
+        while True:
+            chunk = await websocket.receive_bytes()
+            # Decoding is CPU-bound, so keep it off the event loop.
+            text = await asyncio.to_thread(transcriber.feed, chunk)
+            if text:
+                await websocket.send_text(json.dumps({"type": "transcript", "text": text}))
+    except WebSocketDisconnect:
+        print("Voice WebSocket disconnected.")
+    except Exception as exc:
+        print(f"Voice WebSocket error: {exc}")
+        try:
+            await websocket.send_text(json.dumps({"type": "voice_error", "message": str(exc)}))
+        except Exception:
+            pass
+
 
 @app.get("/api/session_logs")
 async def get_session_logs(session_id: Optional[str] = Query(None)):
