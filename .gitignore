@@ -49,3 +49,6 @@ Thumbs.db
 
 # Machine-local Claude Code state (launch.json is shared; settings.local.json is not)
 .claude/settings.local.json
+
+# Offline speech model (~39MB; fetch with scripts/fetch_voice_model.py)
+models/

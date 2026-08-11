@@ -415,7 +415,18 @@ h4 i { color: var(--accent); }
 .tts-master-control.muted .icon-btn { color: var(--danger); }
 .tts-master-control.muted .tts-status-text { color: var(--danger); }
 
-/* ---------- Playback panel ---------- */
+/* ---------- Playback panel ----------
+   .app-container is a fixed-height flex column. This panel defaults to
+   flex-shrink: 1, so once the columns need more room than the viewport has, the
+   panel is the thing that gets compressed — it was collapsing to ~21px against a
+   71px content height and, with overflow hidden, the controls vanished entirely.
+   Pinning it stops the grid from stealing its space. */
+.playback-control-panel {
+    flex: 0 0 auto;
+    min-height: fit-content;
+    overflow: visible;
+}
+
 .playback-title { color: var(--text); font-weight: 600; }
 .playback-title i { color: var(--accent); }
 .latency-indicator { color: var(--text-faint); font-size: 0.73rem; }
@@ -633,3 +644,12 @@ a:focus-visible,
 @media (prefers-reduced-motion: reduce) {
     .voice-hud-pulse { animation: none; }
 }
+
+/* Voice unavailable (e.g. offline — browser speech recognition is cloud-based) */
+.voice-input-control.unavailable {
+    border-color: rgba(255, 176, 32, 0.35);
+    background: rgba(255, 176, 32, 0.06);
+}
+
+.voice-input-control.unavailable .icon-btn { color: var(--warn); }
+.voice-input-control.unavailable .voice-status-text { color: var(--warn); }

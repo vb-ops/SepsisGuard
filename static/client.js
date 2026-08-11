@@ -417,12 +417,27 @@ function updateVitalsTiles(data) {
 }
 
 // 3. Simulated Live Replay WebSocket Connection
+// Patient IDs are "<A|B>_p<digits>" — the same shape the server enforces before it
+// touches the filesystem. Validating here too keeps an unexpected value out of the
+// socket URL rather than relying on the server to reject it.
+const PATIENT_ID_PATTERN = /^[AB]_p\d{1,10}$/;
+
 function startLiveReplay(patientId, speed) {
     stopLiveReplay();
-    
+
+    if (!PATIENT_ID_PATTERN.test(String(patientId))) {
+        showToast("Invalid patient ID — cannot start replay.", "error");
+        return;
+    }
+
+    // Playback speed is constrained to the values the UI offers.
+    const allowedSpeeds = [1, 10, 60];
+    const safeSpeed = allowedSpeeds.includes(Number(speed)) ? Number(speed) : 10;
+
     const wsScheme = window.location.protocol === "https:" ? "wss" : "ws";
-    const wsUrl = `${wsScheme}://${window.location.host}/ws/live/${patientId}?playback_speed=${speed}`;
-    
+    const wsUrl = `${wsScheme}://${window.location.host}/ws/live/`
+        + `${encodeURIComponent(patientId)}?playback_speed=${safeSpeed}`;
+
     isPlaying = true;
     liveTimelineData = [];
     liveReplayBadge.classList.remove("hidden");
@@ -795,10 +810,17 @@ function renderAlertsList(prob, features, status) {
     body.className = "alert-item-body";
     
     const isSuppressed = status === "SUPPRESSED_WARNING";
+    // Feature values reach this card straight from the socket payload, so they are
+    // escaped before being interpolated into innerHTML. Numeric values are also
+    // formatted rather than printed raw, which keeps the card readable.
+    const fmtFeature = (v) => (v === null || v === undefined || Number.isNaN(v))
+        ? "N/A"
+        : escapeHtml(typeof v === "number" ? v.toFixed(1) : v);
+
     body.innerHTML = `
         <p><strong>Assessment:</strong> Sepsis probability is elevated at ${(prob*100).toFixed(1)}%.</p>
         <p><strong>Smart Suppression status:</strong> ${isSuppressed ? '<span class="text-red">SUPPRESSED (Transient Spike)</span>' : 'ACTIVE (Sustained/Organ flags active)'}</p>
-        <p><strong>Rationale:</strong> Lactate levels are ${features.Lactate || 'N/A'} mmol/L and oxygen saturation is ${features.O2Sat || 'N/A'}%. Real-time SHAP analysis attributes risk mainly to these variables.</p>
+        <p><strong>Rationale:</strong> Lactate levels are ${fmtFeature(features.Lactate)} mmol/L and oxygen saturation is ${fmtFeature(features.O2Sat)}%. Real-time SHAP analysis attributes risk mainly to these variables.</p>
     `;
     
     // Toggle expander on click
