@@ -207,13 +207,133 @@ validation split, calibration deciles, and cross-hospital external validation.
 
 ---
 
+## Results — full PhysioNet corpus
+
+All figures below are read from `metrics_summary_full.json`, produced by
+`SEPSISGUARD_DATASET_MODE=full python evaluation.py`. Patient-level stratified 80/20 split
+(split seed 42, model seed 42), 1,000 paired bootstrap resamples.
+
+| Corpus | Value |
+|---|---|
+| Rows | 1,552,210 hourly observations |
+| Patients | 40,336 (20,336 Set A + 20,000 Set B) |
+| Patients who ever develop sepsis | 2,932 |
+| Test split | 8,068 patients / 311,614 rows |
+| Positive rate | **1.78%** |
+
+### Discrimination
+
+| Predictor | AUROC (95% CI) | AUPRC | Brier |
+|---|---|---|---|
+| **LightGBM (SepsisGuard)** | **0.814 (0.808–0.820)** | **0.099 (0.094–0.105)** | **0.017** |
+| Simplified NEWS2 | 0.624 (0.617–0.632) | 0.029 | — |
+| Simplified qSOFA | 0.579 (0.572–0.586) | 0.022 | — |
+
+Across seeds `[42, 100, 2026, 999, 123]`: AUROC **0.821 ± 0.006**, AUPRC 0.098 ± 0.002.
+
+AUPRC must be read against the **1.78% base rate** — 0.099 is a **5.6× lift over chance**, not a
+poor score. It is not comparable to the sample-mode AUPRC, which is inflated by that extract's
+7.14% positive rate.
+
+### Against clinical baselines
+
+| Comparison | AUROC difference (95% CI) | Adjusted p |
+|---|---|---|
+| vs. Simplified qSOFA | **+0.234 (0.227–0.242)** | `< 0.001` |
+| vs. Simplified NEWS2 | **+0.190 (0.182–0.198)** | `< 0.001` |
+
+The model significantly outperforms **both** baselines. Neither difference CI approaches zero.
+
+> This is the claim the 232-patient sample could not support: there, the NEWS2 difference was
+> `+0.014` with `p = 0.160`. The small enriched extract flattered NEWS2 (0.928 vs 0.624 here).
+> Scale changed the conclusion, so quote the full-corpus figures.
+
+*Two-sided paired bootstrap, Holm-Bonferroni corrected. With 1,000 resamples the smallest
+resolvable p-value is 0.001; `< 0.001` is the floor and cannot honestly be quoted more precisely.*
+
+### Operating points
+
+Thresholds are selected on a validation split held out from the training patients
+(6,454 patients / 248,648 rows) — never on the test set.
+
+| Operating point | Threshold | Sensitivity | Specificity | PPV | NPV | Share of hours flagged |
+|---|---|---|---|---|---|---|
+| Alert (target 85% sens) | 0.0109 | 83.0% | 61.4% | 3.8% | 99.5% | **39.4%** |
+| Youden's J | 0.0162 | 72.0% | 74.8% | 4.9% | 99.3% | 26.1% |
+| High risk (target 50% sens) | 0.0416 | 47.6% | 91.4% | 9.1% | 99.0% | 9.3% |
+| Legacy fixed 0.30 | 0.30 | **5.1%** | 99.6% | 19.7% | 98.3% | 0.5% |
+
+Two things this table settles:
+
+- **The legacy 0.30 cut-off is unusable at scale.** It looks excellent on specificity while
+  catching only **1 in 20** septic patient-hours. Thresholds have to be selected against the
+  actual base rate, not assumed.
+- **Alarm burden is the real constraint**, not discrimination. At the sensitivity-optimised
+  threshold the model flags ~39% of all patient-hours at 3.8% PPV. Choosing an operating point
+  is a clinical trade-off, not a tuning detail.
+
+### Cross-hospital external validation
+
+Train on one hospital, test on the other — no patient overlap:
+
+| Direction | Test rows | AUROC | AUPRC | Brier |
+|---|---|---|---|---|
+| Set A → Set B | 761,995 | 0.747 | 0.065 | 0.014 |
+| Set B → Set A | 790,215 | 0.749 | 0.074 | 0.023 |
+
+Both land **~0.065 below** the 0.814 within-corpus figure, and the drop is symmetric, so it
+reflects genuine site transfer rather than one hospital being harder. **Report 0.75, not 0.81,
+as the expected performance at a new site**, and recalibrate thresholds locally.
+
+### Subgroups
+
+| Subgroup | N rows | Positives | AUROC (95% CI) |
+|---|---|---|---|
+| Age < 65 | 159,716 | 2,861 | 0.814 (0.807–0.823) |
+| Age ≥ 65 | 151,898 | 2,692 | 0.813 (0.806–0.821) |
+| Female | 137,052 | 2,226 | 0.819 (0.810–0.827) |
+| Male | 174,562 | 3,327 | 0.810 (0.802–0.817) |
+
+Every subgroup is well powered (2,226–3,327 positives) and performance is consistent to within
+0.01 AUROC. No subgroup disparity is detectable.
+
+### Calibration & explainability
+
+Calibration is close across all ten equal-count deciles; the model is mildly **under**-confident
+at the low end (0.26% predicted vs 0.09% observed in decile 1) and mildly **over**-confident in
+the top decile (11.0% predicted vs 8.8% observed).
+
+SHAP top-5: `ICULOS, HospAdmTime, Temp, HR, WBC` — stability 0.802 under 1% σ input noise.
+
+> ⚠️ **Time features dominate.** ICU length-of-stay and admission timing outrank every
+> physiological variable, and agreement with the Cohen's *d* clinical ranking falls to **1 of 5**
+> (WBC alone). Some of this model's discrimination comes from *how long a patient has been in the
+> ICU* rather than from their physiology. This is a known characteristic of the PhysioNet 2019
+> data and should be stated explicitly in any writeup rather than left for a reviewer to find.
+
+### Sample mode, for contrast
+
+The bundled 232-patient extract yields AUROC 0.943 — substantially optimistic, from 30
+ever-sepsis patients and an enriched 7.14% positive rate. It exists for fast setup and UI work.
+**Cite the full-corpus figures.** Sample results live in the unsuffixed
+`metrics_summary.json` and are never overwritten by a full run.
+
+---
+
 ## Limitations
 
-- **Alarm burden.** At the sensitivity-optimised threshold the model flags a large share of
-  patient-hours with low positive predictive value. Suppression reduces this only modestly. Any
-  real use must choose an operating point deliberately.
-- **Site transfer.** Cross-hospital AUROC is materially lower than the within-corpus figure, and
-  thresholds selected at one site need local recalibration at another.
+- **Alarm burden.** At the sensitivity-optimised threshold the model flags **39.4% of all
+  patient-hours at 3.8% PPV** — roughly 27 alerts per true positive. Suppression reduces this only
+  modestly. Any real use must choose an operating point deliberately; see
+  [Operating points](#operating-points).
+- **Site transfer.** Cross-hospital AUROC is **0.747–0.749 versus 0.814** within-corpus, in both
+  directions. Expect ~0.75 at a new site, and recalibrate thresholds locally rather than carrying
+  them across.
+- **Time-based features dominate.** ICU length-of-stay and time-to-ICU-admission are the two
+  strongest SHAP contributors, ranking above every physiological variable. Part of the model's
+  discrimination reflects care-pathway timing rather than patient physiology.
+- **Class imbalance.** Only 1.78% of patient-hours are positive. AUPRC (0.099) is far more
+  informative than AUROC here, and headline AUROC alone will overstate clinical usefulness.
 - **Voice recognition** is English-only and depends on a small acoustic model; expect errors in
   noisy environments. Ordering commands always require spoken confirmation.
 
