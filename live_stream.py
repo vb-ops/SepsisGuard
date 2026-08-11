@@ -11,6 +11,7 @@ latency_log_path = os.path.join(BASE_DIR, "latency_log.jsonl")
 
 # Feature definitions and dataset access
 from dataset import features_info, feature_names, raw_to_clean, load_patient, pseudonymize
+import alerting
 
 class ReplayEngine:
     def __init__(self, patient_id, playback_speed=10, model=None, train_medians=None,
@@ -22,6 +23,8 @@ class ReplayEngine:
         # are only a fallback for a config predating threshold selection.
         self.alert_threshold = float(alert_threshold)
         self.high_risk_threshold = float(high_risk_threshold)
+        # Incremental form of the shared suppression rule (see alerting.py).
+        self.alert_state = alerting.AlertState(self.alert_threshold, self.high_risk_threshold)
         self.train_medians = train_medians or {f["name"]: f["default"] for f in features_info}
         
         # Load this patient's history only. In "full" mode this reads a single
@@ -127,36 +130,19 @@ class ReplayEngine:
         else:
             risk_level = "Low"
             
-        # Alarm Fatigue & Alert Suppression Logic
-        # Alert is triggered at the selected alert threshold (see run_config's
-        # decision_thresholds), not a hardcoded constant.
-        # It is suppressed (non-audible) unless:
-        # 1. Sustained: risk >= alert threshold for at least 2 consecutive hours
-        # 2. Or multiple organ failure markers are severe: Lactate > 2.0 AND O2Sat < 90%
-        raw_alert = bool(prob >= self.alert_threshold)
-        
-        # Add to history
+        # Alarm Fatigue & Alert Suppression Logic.
+        # The rule itself lives in alerting.py, shared with app.py's batch replay
+        # scoring, so the two can never drift apart.
+        alert_status, raw_alert, is_sustained, severe_organ = self.alert_state.step(
+            probability=prob,
+            lactate=imputed_features.get("Lactate"),
+            o2sat=imputed_features.get("O2Sat"),
+        )
+
+        # Retained for the payload's rolling trace of recent risk.
         self.risk_history.append({"hour": row_hour, "risk": prob})
         if len(self.risk_history) > 4:
             self.risk_history.pop(0)  # Keep 4-hour window
-            
-        is_sustained = False
-        if len(self.risk_history) >= 2:
-            prev_step = self.risk_history[-2]
-            if prev_step["risk"] >= self.alert_threshold and prob >= self.alert_threshold:
-                is_sustained = True
-                
-        # Organ failure check
-        lac = imputed_features.get("Lactate", 0)
-        o2 = imputed_features.get("O2Sat", 100)
-        severe_organ = bool(lac > 2.0 and o2 < 90.0)
-        
-        alert_status = "NORMAL"
-        if prob >= self.alert_threshold:
-            if is_sustained or severe_organ:
-                alert_status = "CRITICAL_ALARM" if prob >= self.high_risk_threshold else "WARNING_ALARM"
-            else:
-                alert_status = "SUPPRESSED_WARNING"  # Filtered transient noise
                 
         # Calculate latency
         end_time_ms = time.perf_counter()

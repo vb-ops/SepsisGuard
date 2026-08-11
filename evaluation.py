@@ -32,6 +32,7 @@ from dataset import (
 # metrics alongside a sample-trained model.
 _result_suffix = "" if DATASET_MODE == "sample" else f"_{DATASET_MODE}"
 metrics_json_path = os.path.join(BASE_DIR, f"metrics_summary{_result_suffix}.json")
+metrics_history_path = os.path.join(BASE_DIR, f"metrics_history{_result_suffix}.jsonl")
 leakage_json_path = os.path.join(BASE_DIR, f"leakage_audit{_result_suffix}.json")
 run_config_path = os.path.join(BASE_DIR, f"run_config{_result_suffix}.json")
 
@@ -206,6 +207,69 @@ def leakage_audit(df_raw):
 TARGET_SENSITIVITY_ALERT = 0.85   # screening trigger: catch most septic hours
 TARGET_SENSITIVITY_HIGH = 0.50    # escalation trigger: fewer, higher-precision alarms
 LEGACY_THRESHOLD = 0.30           # kept only for before/after reporting
+
+
+def calibration_bins(y_true, y_score, n_bins=10):
+    """
+    Reliability data: split predictions into equal-count deciles and compare the
+    mean predicted probability against the observed sepsis rate in each bin.
+
+    Equal-count (quantile) bins rather than equal-width, because at ~1.8%
+    prevalence nearly every prediction falls in the lowest fixed-width bucket and
+    the curve carries no information.
+    """
+    y_true = np.asarray(y_true, dtype=float)
+    y_score = np.asarray(y_score, dtype=float)
+
+    # Rank-based split keeps bins populated even with heavily skewed scores.
+    order = np.argsort(y_score, kind="stable")
+    bins = []
+    for chunk in np.array_split(order, n_bins):
+        if len(chunk) == 0:
+            continue
+        bins.append({
+            "count": int(len(chunk)),
+            "mean_predicted": float(np.mean(y_score[chunk])),
+            "observed_rate": float(np.mean(y_true[chunk])),
+            "score_min": float(np.min(y_score[chunk])),
+            "score_max": float(np.max(y_score[chunk])),
+        })
+    return {
+        "n_bins": len(bins),
+        "binning": "equal-count (quantile) over predicted probability",
+        "bins": bins,
+    }
+
+
+def append_metrics_history(summary, path):
+    """
+    Append a compact timestamped snapshot of this run, so metric drift across runs
+    is visible without diffing whole JSON files.
+    """
+    import datetime
+
+    meta = summary.get("metadata", {})
+    perf = summary.get("model_performance", {})
+    snapshot = {
+        "timestamp": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "dataset_mode": meta.get("dataset_mode"),
+        "total_rows": meta.get("total_rows"),
+        "total_patients": meta.get("total_patients"),
+        "split_seed": meta.get("split_seed"),
+        "model_seed": meta.get("model_seed"),
+        "auroc": perf.get("auroc"),
+        "auprc": perf.get("auprc"),
+        "brier_score": perf.get("brier_score"),
+        "sensitivity_at_alert_threshold": perf.get("sensitivity_at_alert_threshold"),
+        "specificity_at_alert_threshold": perf.get("specificity_at_alert_threshold"),
+        "alert_threshold": (summary.get("decision_thresholds") or {}).get("alert_threshold"),
+    }
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(snapshot) + "\n")
+        print(f"Metrics history appended to {path}")
+    except OSError as exc:
+        print(f"Could not append metrics history: {exc}")
 
 
 def operating_point(y_true, y_score, threshold):
@@ -389,16 +453,19 @@ def run_evaluation_pipeline():
             "specificity_0.3": spec
         })
         
-    # Summary of seeds
-    metrics_summary = {}
+    # Summary across seeds. Named distinctly from the final metrics_summary built
+    # further down: this dict used to share that name and was silently discarded
+    # when the later assignment replaced it, losing the stability statistics.
+    # It is now carried into metadata["multi_seed_stability"].
+    seed_sweep_summary = {"seeds": list(seeds), "n_seeds": len(seeds)}
     for key in ["auroc", "auprc", "brier", "sensitivity_0.3", "specificity_0.3"]:
         vals = [r[key] for r in seed_results]
-        metrics_summary[f"{key}_mean"] = float(np.mean(vals))
-        metrics_summary[f"{key}_std"] = float(np.std(vals))
-        
-    print(f"Multi-Seed Results (n=5):")
-    print(f"Mean AUROC: {metrics_summary['auroc_mean']:.4f} ± {metrics_summary['auroc_std']:.4f}")
-    print(f"Mean AUPRC: {metrics_summary['auprc_mean']:.4f} ± {metrics_summary['auprc_std']:.4f}")
+        seed_sweep_summary[f"{key}_mean"] = float(np.mean(vals))
+        seed_sweep_summary[f"{key}_std"] = float(np.std(vals))
+
+    print(f"Multi-Seed Results (n={len(seeds)}):")
+    print(f"Mean AUROC: {seed_sweep_summary['auroc_mean']:.4f} ± {seed_sweep_summary['auroc_std']:.4f}")
+    print(f"Mean AUPRC: {seed_sweep_summary['auprc_mean']:.4f} ± {seed_sweep_summary['auprc_std']:.4f}")
     
     # 6. Primary Seed Evaluation & Bootstrapping (for CIs and baselines)
     primary_seed = 42
@@ -695,7 +762,8 @@ def run_evaluation_pipeline():
             "split_seed": primary_seed,
             "model_seed": primary_lgb_params["seed"],
             "train_size": len(df_train),
-            "test_size": len(df_test)
+            "test_size": len(df_test),
+            "multi_seed_stability": seed_sweep_summary
         },
         "model_performance": {
             "auroc": float(model_auroc),
@@ -727,6 +795,7 @@ def run_evaluation_pipeline():
         },
         "decision_thresholds": thresholds,
         "operating_points": operating_points,
+        "calibration": calibration_bins(y_te.values, y_pred, n_bins=10),
         "external_validation": external,
         "subgroups": subgroup_metrics,
         "xai_verification": {
@@ -742,6 +811,7 @@ def run_evaluation_pipeline():
     with open(metrics_json_path, "w") as f:
         json.dump(metrics_summary, f, indent=4)
     print(f"Metrics saved to {metrics_json_path}")
+    append_metrics_history(metrics_summary, metrics_history_path)
     
     # 9. Reproducibility Configuration
     run_config = {

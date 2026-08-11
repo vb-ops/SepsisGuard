@@ -16,7 +16,27 @@
         "split_seed": 42,
         "model_seed": 42,
         "train_size": 8018,
-        "test_size": 1982
+        "test_size": 1982,
+        "multi_seed_stability": {
+            "seeds": [
+                42,
+                100,
+                2026,
+                999,
+                123
+            ],
+            "n_seeds": 5,
+            "auroc_mean": 0.9310346901363991,
+            "auroc_std": 0.010173255434963968,
+            "auprc_mean": 0.849408433168437,
+            "auprc_std": 0.011330969153584398,
+            "brier_mean": 0.017371180482140425,
+            "brier_std": 0.001490894366945941,
+            "sensitivity_0.3_mean": 0.7519343724364234,
+            "sensitivity_0.3_std": 0.014467836821112807,
+            "specificity_0.3_mean": 0.9992230855694355,
+            "specificity_0.3_std": 0.0005940795715952699
+        }
     },
     "model_performance": {
         "auroc": 0.9426372314624109,
@@ -110,6 +130,82 @@
             "npv": 0.9806138933764136,
             "alert_rate": 0.06306760847628658
         }
+    },
+    "calibration": {
+        "n_bins": 10,
+        "binning": "equal-count (quantile) over predicted probability",
+        "bins": [
+            {
+                "count": 199,
+                "mean_predicted": 0.0005211900681345051,
+                "observed_rate": 0.0,
+                "score_min": 0.00013077771144662354,
+                "score_max": 0.000755400622527622
+            },
+            {
+                "count": 199,
+                "mean_predicted": 0.0009386505830145638,
+                "observed_rate": 0.01507537688442211,
+                "score_min": 0.0007555590103996921,
+                "score_max": 0.0011335609714112024
+            },
+            {
+                "count": 198,
+                "mean_predicted": 0.001357318516627707,
+                "observed_rate": 0.005050505050505051,
+                "score_min": 0.0011352099983551983,
+                "score_max": 0.0016150107490712656
+            },
+            {
+                "count": 198,
+                "mean_predicted": 0.0019099397481434565,
+                "observed_rate": 0.0,
+                "score_min": 0.0016242058001453676,
+                "score_max": 0.0022221067623509443
+            },
+            {
+                "count": 198,
+                "mean_predicted": 0.0025853870654088894,
+                "observed_rate": 0.005050505050505051,
+                "score_min": 0.0022251259858888706,
+                "score_max": 0.0029721677507877826
+            },
+            {
+                "count": 198,
+                "mean_predicted": 0.0036017189795311206,
+                "observed_rate": 0.025252525252525252,
+                "score_min": 0.0029731554118448467,
+                "score_max": 0.004346112542513039
+            },
+            {
+                "count": 198,
+                "mean_predicted": 0.005259585337996499,
+                "observed_rate": 0.03535353535353535,
+                "score_min": 0.004365142938092127,
+                "score_max": 0.0062688444694847
+            },
+            {
+                "count": 198,
+                "mean_predicted": 0.008062535250818792,
+                "observed_rate": 0.020202020202020204,
+                "score_min": 0.006311763861319981,
+                "score_max": 0.010763980051369778
+            },
+            {
+                "count": 198,
+                "mean_predicted": 0.017481475306267754,
+                "observed_rate": 0.025252525252525252,
+                "score_min": 0.01082582262517794,
+                "score_max": 0.03210921530617006
+            },
+            {
+                "count": 198,
+                "mean_predicted": 0.6366966926892446,
+                "observed_rate": 0.6717171717171717,
+                "score_min": 0.03214502962813468,
+                "score_max": 0.9990548421394789
+            }
+        ]
     },
     "external_validation": {
         "train_SetA_test_SetB": {
