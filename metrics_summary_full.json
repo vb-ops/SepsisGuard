@@ -19,7 +19,27 @@
         "split_seed": 42,
         "model_seed": 42,
         "train_size": 1240596,
-        "test_size": 311614
+        "test_size": 311614,
+        "multi_seed_stability": {
+            "seeds": [
+                42,
+                100,
+                2026,
+                999,
+                123
+            ],
+            "n_seeds": 5,
+            "auroc_mean": 0.8209782806211591,
+            "auroc_std": 0.0059677496335298515,
+            "auprc_mean": 0.09834781001133351,
+            "auprc_std": 0.002256827056685098,
+            "brier_mean": 0.016962874929727614,
+            "brier_std": 0.00013369220180595504,
+            "sensitivity_0.3_mean": 0.041515258145290425,
+            "sensitivity_0.3_std": 0.004870083953048142,
+            "specificity_0.3_mean": 0.9969501883762668,
+            "specificity_0.3_std": 0.0005007214765035212
+        }
     },
     "model_performance": {
         "auroc": 0.8138438144741827,
@@ -113,6 +133,82 @@
             "npv": 0.9830038557262047,
             "alert_rate": 0.004576174369572613
         }
+    },
+    "calibration": {
+        "n_bins": 10,
+        "binning": "equal-count (quantile) over predicted probability",
+        "bins": [
+            {
+                "count": 31162,
+                "mean_predicted": 0.002579861467820598,
+                "observed_rate": 0.000898530261215583,
+                "score_min": 0.0011777166866214588,
+                "score_max": 0.003266680623377164
+            },
+            {
+                "count": 31162,
+                "mean_predicted": 0.0038096142643376336,
+                "observed_rate": 0.0019575123547910917,
+                "score_min": 0.003266680623377164,
+                "score_max": 0.004348982181887256
+            },
+            {
+                "count": 31162,
+                "mean_predicted": 0.004874225298809402,
+                "observed_rate": 0.004139657274886079,
+                "score_min": 0.004349183351880089,
+                "score_max": 0.005390325928154559
+            },
+            {
+                "count": 31162,
+                "mean_predicted": 0.006007809947289084,
+                "observed_rate": 0.005391181567293499,
+                "score_min": 0.005390339948705146,
+                "score_max": 0.006682038989867899
+            },
+            {
+                "count": 31161,
+                "mean_predicted": 0.007511623270113746,
+                "observed_rate": 0.007220564166746895,
+                "score_min": 0.006682100235994156,
+                "score_max": 0.008402813990301114
+            },
+            {
+                "count": 31161,
+                "mean_predicted": 0.009478501657500533,
+                "observed_rate": 0.009755784474182471,
+                "score_min": 0.008403045202776762,
+                "score_max": 0.010713482453705401
+            },
+            {
+                "count": 31161,
+                "mean_predicted": 0.012394417024272688,
+                "observed_rate": 0.013831391803857385,
+                "score_min": 0.010713499919088187,
+                "score_max": 0.014286106509571555
+            },
+            {
+                "count": 31161,
+                "mean_predicted": 0.01687764849744471,
+                "observed_rate": 0.018195821700202175,
+                "score_min": 0.014286165153184212,
+                "score_max": 0.020165909856299062
+            },
+            {
+                "count": 31161,
+                "mean_predicted": 0.027173812789832483,
+                "observed_rate": 0.028946439459580885,
+                "score_min": 0.020166758898441963,
+                "score_max": 0.03862447116463622
+            },
+            {
+                "count": 31161,
+                "mean_predicted": 0.11032884174471001,
+                "observed_rate": 0.08786624306023555,
+                "score_min": 0.038625758361848984,
+                "score_max": 0.9544688984006269
+            }
+        ]
     },
     "external_validation": {
         "train_SetA_test_SetB": {
