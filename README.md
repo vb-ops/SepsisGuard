@@ -272,6 +272,35 @@ Two things this table settles:
   threshold the model flags ~39% of all patient-hours at 3.8% PPV. Choosing an operating point
   is a clinical trade-off, not a tuning detail.
 
+### Alarm suppression
+
+Every patient-hour in the corpus replayed through the suppression rule
+(`GET /api/replay_results`, measured at the selected alert threshold of 0.0109):
+
+| | Alarms | Share of all patient-hours |
+|---|---|---|
+| Raw (threshold only) | 608,989 | 39.2% |
+| After suppression | 531,034 | 34.2% |
+| **Avoided** | **77,955** | **12.8% of raw alarms** |
+
+| False-alarm rate | Before | After |
+|---|---|---|
+| Alarms raised on patients who never develop sepsis | 76.8% | **74.7%** |
+
+An alarm is suppressed as a transient spike unless it is *sustained* — the previous hour for the
+same patient also crossed the threshold — or accompanied by severe organ dysfunction
+(Lactate > 2.0 mmol/L **and** O₂Sat < 90%). "False alarm rate" here is patient-level: the share
+of raised alarms belonging to patients who never develop sepsis at any point, not row-level PPV.
+
+> **Suppression helps far less than the sample suggests.** It removes 12.8% of alarms and moves
+> the false-alarm rate by 2.1 percentage points — from 76.8% to 74.7%. Roughly three in four
+> alarms still fire on a patient who never becomes septic, and the dashboard still surfaces
+> ~531,000 alarms across the corpus. Transient-spike filtering is not a solution to alarm
+> fatigue at this operating point; the threshold choice dominates.
+
+These figures are computed on the full corpus and are **not comparable to sample-mode results**,
+which are measured over 232 patients at a different threshold.
+
 ### Cross-hospital external validation
 
 Train on one hospital, test on the other — no patient overlap:
@@ -323,9 +352,12 @@ ever-sepsis patients and an enriched 7.14% positive rate. It exists for fast set
 ## Limitations
 
 - **Alarm burden.** At the sensitivity-optimised threshold the model flags **39.4% of all
-  patient-hours at 3.8% PPV** — roughly 27 alerts per true positive. Suppression reduces this only
-  modestly. Any real use must choose an operating point deliberately; see
-  [Operating points](#operating-points).
+  patient-hours at 3.8% PPV** — roughly 27 alerts per true positive. Transient-spike suppression
+  removes only **12.8%** of those alarms and shifts the false-alarm rate from 76.8% to 74.7%, so
+  it does not solve the problem: **~531,000 alarms remain across the corpus, three in four on
+  patients who never become septic.** The operating point, not the suppression rule, is the lever
+  that matters. See [Operating points](#operating-points) and
+  [Alarm suppression](#alarm-suppression).
 - **Site transfer.** Cross-hospital AUROC is **0.747–0.749 versus 0.814** within-corpus, in both
   directions. Expect ~0.75 at a new site, and recalibrate thresholds locally rather than carrying
   them across.
