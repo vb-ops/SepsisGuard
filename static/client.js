@@ -1126,14 +1126,14 @@ function fetchAcademicMetrics() {
                     "data-tooltip",
                     `${meta.total_patients?.toLocaleString() ?? "?"} patients · ` +
                     `${meta.total_rows?.toLocaleString() ?? "?"} rows · ` +
-                    `${meta.ever_sepsis_patients ?? "?"} ever-sepsis`
+                    `${meta.ever_sepsis_patients?.toLocaleString() ?? "?"} ever-sepsis`
                 );
                 sampleDataBadge.classList.toggle("badge-full-corpus", meta.dataset_mode === "full");
             }
             if (modalDatasetMode) {
                 modalDatasetMode.textContent =
                     `${meta.sample_label ?? "unknown"} — ${meta.total_patients?.toLocaleString() ?? "?"} patients, ` +
-                    `${meta.ever_sepsis_patients ?? "?"} of whom develop sepsis ` +
+                    `${meta.ever_sepsis_patients?.toLocaleString() ?? "?"} of whom develop sepsis ` +
                     `(split seed ${meta.split_seed ?? "?"}, model seed ${meta.model_seed ?? "?"})`;
             }
 
