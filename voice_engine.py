@@ -13,8 +13,11 @@ The model is not committed (~39 MB). Fetch it once with:
 
     python scripts/fetch_voice_model.py
 
-If the model or the vosk package is missing, is_available() returns False and the
-dashboard falls back to the browser engine, which still works when online.
+If the model or the vosk package is missing, is_available() returns False and voice
+input is disabled in the dashboard. There is deliberately no fallback to the
+browser's own SpeechRecognition API: that would silently reroute microphone audio
+to a cloud service, defeating the offline guarantee. Voice either runs locally or
+not at all.
 """
 
 import json

@@ -1,6 +1,60 @@
 import os
 import json
+import time
 import asyncio
+import threading
+import webbrowser
+import importlib
+from collections import OrderedDict
+from hmac import compare_digest
+
+
+# ---------------------------------------------------------------------------
+# Dependency check, before anything heavy is imported.
+#
+# A missing package otherwise surfaces as a bare ImportError several frames deep,
+# which is unhelpful on an air-gapped machine where the fix is a specific pip
+# command. This names the package and points at the install instructions instead.
+# ---------------------------------------------------------------------------
+_REQUIRED_PACKAGES = {
+    "fastapi": "fastapi",
+    "uvicorn": "uvicorn",
+    "websockets": "websockets",
+    "lightgbm": "lightgbm",
+    "pandas": "pandas",
+    "numpy": "numpy",
+    "scipy": "scipy",
+    "sklearn": "scikit-learn",
+    "openpyxl": "openpyxl",
+    "pyarrow": "pyarrow",
+    "pydantic": "pydantic",
+}
+
+
+def _verify_dependencies():
+    missing = []
+    for module_name, package_name in _REQUIRED_PACKAGES.items():
+        try:
+            importlib.import_module(module_name)
+        except ImportError:
+            missing.append(package_name)
+
+    if missing:
+        raise SystemExit(
+            "SepsisGuard cannot start: missing required package(s): "
+            + ", ".join(sorted(missing))
+            + "\n\nInstall them with:\n"
+            "    pip install -r requirements.txt\n\n"
+            "On an air-gapped machine, build a wheelhouse on a networked machine first:\n"
+            "    pip download -r requirements.txt -d wheelhouse/\n"
+            "then, offline:\n"
+            "    pip install --no-index --find-links=wheelhouse -r requirements.txt\n\n"
+            "See the Installation section of README.md."
+        )
+
+
+_verify_dependencies()
+
 import numpy as np
 import pandas as pd
 import lightgbm as lgb
@@ -10,7 +64,6 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
-from openai import OpenAI
 import uvicorn
 
 # Initialize evaluation on import if not already run
@@ -25,14 +78,66 @@ except ImportError:
 # Initialize FastAPI
 app = FastAPI(title="SepsisGuard Clinician Dashboard")
 
-# Enable CORS for user flexibility
+# CORS origins are configurable rather than wide open. The default is the local
+# dashboard only; a comma-separated list widens it, and "*" restores the old
+# behaviour if someone genuinely needs it.
+_cors_env = os.environ.get(
+    "SEPSISGUARD_CORS_ORIGINS",
+    "http://127.0.0.1:8000,http://localhost:8000"
+).strip()
+CORS_ORIGINS = ["*"] if _cors_env == "*" else [o.strip() for o in _cors_env.split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=CORS_ORIGINS,
+    # Credentials cannot be combined with a wildcard origin per the CORS spec.
+    allow_credentials=CORS_ORIGINS != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Optional shared-secret auth. Enforced only when SEPSISGUARD_API_KEY is set, so the
+# default local single-user experience is unchanged. Plain string comparison, no
+# expiry — this guards a localhost research tool, it is not an identity system.
+API_KEY = os.environ.get("SEPSISGUARD_API_KEY", "").strip()
+
+
+def _key_from_request(request):
+    header = request.headers.get("x-api-key")
+    if header:
+        return header.strip()
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return (request.query_params.get("api_key") or "").strip()
+
+
+@app.middleware("http")
+async def require_api_key(request, call_next):
+    if API_KEY:
+        # Static assets stay open so the dashboard can load and then authenticate.
+        path = request.url.path
+        if path.startswith("/api/") and not compare_digest(_key_from_request(request), API_KEY):
+            return JSONResponse(status_code=401, content={"error": "Invalid or missing API key."})
+    return await call_next(request)
+
+
+async def websocket_authorised(websocket):
+    """
+    Check the key BEFORE accepting the handshake, so an unauthorised client never
+    gets an open socket.
+    """
+    if not API_KEY:
+        return True
+    supplied = (
+        websocket.headers.get("x-api-key")
+        or websocket.query_params.get("api_key")
+        or ""
+    ).strip()
+    if compare_digest(supplied, API_KEY):
+        return True
+    await websocket.close(code=1008)
+    return False
 
 # Portable Directory & Path Resolution
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -49,6 +154,7 @@ from dataset import (
 )
 from live_stream import ReplayEngine
 import voice_engine
+import alerting
 
 # 1. Check/Run Retrospective evaluation on Startup
 print("Checking for precomputed metrics...")
@@ -95,7 +201,18 @@ print("Primary model initialized successfully!")
 PATIENT_IDS = list_patient_ids()
 print(f"{len(PATIENT_IDS):,} patients available.")
 
-_patient_record_cache = {}
+# Report the offline voice model at boot rather than on first /ws/voice connection,
+# so a missing model is obvious immediately instead of surfacing much later.
+if voice_engine.is_available():
+    print(f"Offline voice model found: {voice_engine.MODEL_NAME}")
+else:
+    print(f"Offline voice model NOT found: voice input will be disabled "
+          f"({voice_engine.unavailable_reason()})")
+
+# Genuine LRU: an OrderedDict with move_to_end on read. The previous version evicted
+# via pop(next(iter(...))), which drops the oldest *inserted* entry regardless of use,
+# so a frequently revisited patient could be evicted while a one-off lookup survived.
+_patient_record_cache = OrderedDict()
 # Bound the cache so a long session over the full corpus cannot grow without limit.
 _PATIENT_CACHE_LIMIT = 256
 
@@ -109,6 +226,7 @@ def get_patient_records(pid):
         return []
     cached = _patient_record_cache.get(pid)
     if cached is not None:
+        _patient_record_cache.move_to_end(pid)   # mark as most recently used
         return cached
 
     try:
@@ -138,7 +256,7 @@ def get_patient_records(pid):
         records.append(rec)
 
     if len(_patient_record_cache) >= _PATIENT_CACHE_LIMIT:
-        _patient_record_cache.pop(next(iter(_patient_record_cache)))
+        _patient_record_cache.popitem(last=False)   # evict least recently used
     _patient_record_cache[pid] = records
     return records
 
@@ -221,6 +339,237 @@ async def log_usability_event(payload: EventLogPayload):
         
     return JSONResponse(content={"status": "success", "message": "Usability log event stored successfully"})
 
+SERVER_START_TIME = time.time()
+
+# Cohort scoring is expensive on the full corpus, so results are cached briefly.
+# Never score the whole corpus synchronously on every request.
+_cohort_cache = {"key": None, "computed_at": 0.0, "payload": None}
+COHORT_CACHE_TTL_SECONDS = float(os.environ.get("SEPSISGUARD_COHORT_CACHE_TTL", "60"))
+COHORT_MAX_PATIENTS = int(os.environ.get("SEPSISGUARD_COHORT_MAX_PATIENTS", "500"))
+
+
+@app.get("/api/health")
+async def get_health():
+    """Liveness and configuration snapshot — useful before anything else is trusted."""
+    return JSONResponse(content={
+        "status": "ok",
+        "model_loaded": primary_model is not None,
+        "dataset_mode": DATASET_MODE,
+        "patient_count": len(PATIENT_IDS),
+        "decision_thresholds": {
+            "alert_threshold": ALERT_THRESHOLD,
+            "high_risk_threshold": HIGH_RISK_THRESHOLD,
+        },
+        "uptime_seconds": round(time.time() - SERVER_START_TIME, 1),
+        "voice_available": voice_engine.is_available(),
+        "auth_required": bool(API_KEY),
+    })
+
+
+def _compute_cohort_risk(limit):
+    """
+    Score each patient from their most recent reading and rank by risk.
+
+    One batched predict over a single assembled frame rather than a call per
+    patient, which is what makes this viable at corpus scale.
+    """
+    ids = PATIENT_IDS[:COHORT_MAX_PATIENTS]
+    ordered_columns = feature_names + [f"{f}_nan" for f in feature_names]
+
+    rows, meta = [], []
+    for pid in ids:
+        records = get_patient_records(pid)
+        if not records:
+            continue
+        last = records[-1]
+
+        values, flags = {}, {}
+        for name in feature_names:
+            raw = last.get(name)
+            filled = last.get("__model_" + name)
+            missing = filled is None or (isinstance(filled, float) and pd.isna(filled))
+            values[name] = float(train_medians[name]) if missing else float(filled)
+            flags[f"{name}_nan"] = 1 if raw is None else 0
+        rows.append({**values, **flags})
+        meta.append({
+            "patient_id": pid,
+            "dataset": last.get("Dataset"),
+            "hours_observed": len(records),
+            "sepsis_label": last.get("SepsisLabel"),
+        })
+
+    if not rows:
+        return {"patients": [], "count": 0, "scored_patients": 0}
+
+    frame = pd.DataFrame(rows)[ordered_columns]
+    probs = primary_model.predict(frame)
+
+    scored = []
+    for info, prob in zip(meta, probs):
+        prob = float(prob)
+        scored.append({
+            **info,
+            "risk": prob,
+            "risk_level": ("High" if prob >= HIGH_RISK_THRESHOLD
+                           else "Medium" if prob >= ALERT_THRESHOLD else "Low"),
+        })
+    scored.sort(key=lambda r: r["risk"], reverse=True)
+
+    return {
+        "patients": scored[:limit],
+        "count": min(limit, len(scored)),
+        "scored_patients": len(scored),
+        "alert_threshold": ALERT_THRESHOLD,
+        "high_risk_threshold": HIGH_RISK_THRESHOLD,
+        "note": (f"Scored the most recent reading for the first {len(scored):,} patients "
+                 f"(cap SEPSISGUARD_COHORT_MAX_PATIENTS)."),
+    }
+
+
+@app.get("/api/cohort_risk")
+async def get_cohort_risk(limit: int = Query(20, ge=1, le=200)):
+    """Triage view: patients ranked by current sepsis risk."""
+    now = time.time()
+    if (_cohort_cache["payload"] is not None
+            and _cohort_cache["key"] == limit
+            and now - _cohort_cache["computed_at"] < COHORT_CACHE_TTL_SECONDS):
+        return JSONResponse(content={**_cohort_cache["payload"], "cached": True})
+
+    payload = await asyncio.to_thread(_compute_cohort_risk, limit)
+    _cohort_cache.update({"key": limit, "computed_at": now, "payload": payload})
+    return JSONResponse(content={**payload, "cached": False})
+
+
+@app.get("/api/metrics_history")
+async def get_metrics_history(limit: int = Query(50, ge=1, le=1000)):
+    """Timestamped snapshots of previous evaluation runs, newest last."""
+    path = getattr(evaluation, "metrics_history_path", None)
+    if not path or not os.path.exists(path):
+        return JSONResponse(content={"runs": [], "count": 0})
+
+    runs = []
+    with open(path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                runs.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return JSONResponse(content={"runs": runs[-limit:], "count": len(runs)})
+
+
+# ---------------------------------------------------------------------------
+# Tab-lifetime heartbeat.
+#
+# HTTP is stateless and the browser gives the server no signal when a tab closes,
+# so the page holds a WebSocket open for its lifetime and the server watches for
+# that socket to drop.
+#
+# A refresh also drops it, so a disconnect starts a grace timer rather than
+# shutting down immediately: if a new heartbeat arrives first, the timer is
+# cancelled. Counting connections rather than reacting to each disconnect also
+# handles multiple tabs — shutdown only happens once the count reaches and stays
+# at zero.
+#
+# Intended for single-user local sessions. See the README: this would be wrong on
+# a shared server, where one person closing a tab would kill everyone's process.
+# ---------------------------------------------------------------------------
+AUTO_SHUTDOWN_ON_CLOSE = os.environ.get(
+    "SEPSISGUARD_AUTO_SHUTDOWN_ON_CLOSE", "true").strip().lower() in ("1", "true", "yes")
+SHUTDOWN_GRACE_SECONDS = float(os.environ.get("SEPSISGUARD_SHUTDOWN_GRACE_SECONDS", "5"))
+AUTO_OPEN_BROWSER = os.environ.get(
+    "SEPSISGUARD_AUTO_OPEN_BROWSER", "true").strip().lower() in ("1", "true", "yes")
+
+HOST = os.environ.get("SEPSISGUARD_HOST", "127.0.0.1")
+PORT = int(os.environ.get("SEPSISGUARD_PORT", "8000"))
+
+_heartbeat_connections = 0
+_shutdown_task = None
+# Set in __main__ so the shutdown path can ask uvicorn to stop gracefully.
+uvicorn_server = None
+
+
+def _clear_session_caches():
+    """Drop per-session state. The on-disk Parquet corpus cache is left alone."""
+    patients = len(_patient_record_cache)
+    _patient_record_cache.clear()
+    _cohort_cache.update({"key": None, "computed_at": 0.0, "payload": None})
+    print(f"Cleared session caches: {patients} patient timelines, cohort risk cache.")
+    print("On-disk corpus cache retained (expensive to rebuild, not session state).")
+
+
+async def _shutdown_after_grace():
+    """Wait out the grace period; shut down only if nothing reconnected."""
+    try:
+        await asyncio.sleep(SHUTDOWN_GRACE_SECONDS)
+    except asyncio.CancelledError:
+        # A tab reconnected — this was a refresh, not a close.
+        return
+
+    if _heartbeat_connections > 0:
+        return
+
+    print(f"No dashboard tab reconnected within {SHUTDOWN_GRACE_SECONDS:.0f}s — shutting down.")
+    _clear_session_caches()
+
+    if uvicorn_server is not None:
+        # Graceful stop, so the JSONL logs are flushed and closed rather than
+        # truncated by an abrupt exit.
+        uvicorn_server.should_exit = True
+    else:
+        asyncio.get_event_loop().stop()
+
+
+@app.websocket("/ws/heartbeat")
+async def websocket_heartbeat(websocket: WebSocket):
+    """Open for the lifetime of a dashboard tab; its closure signals the tab closed."""
+    global _heartbeat_connections, _shutdown_task
+
+    if not await websocket_authorised(websocket):
+        return
+    await websocket.accept()
+
+    _heartbeat_connections += 1
+    if _shutdown_task is not None and not _shutdown_task.done():
+        _shutdown_task.cancel()          # a refresh beat the grace timer
+        _shutdown_task = None
+    print(f"Dashboard tab connected ({_heartbeat_connections} open).")
+
+    try:
+        while True:
+            # Content is irrelevant; receiving just keeps the socket alive.
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        _heartbeat_connections = max(0, _heartbeat_connections - 1)
+        print(f"Dashboard tab disconnected ({_heartbeat_connections} open).")
+        if AUTO_SHUTDOWN_ON_CLOSE and _heartbeat_connections == 0:
+            _shutdown_task = asyncio.create_task(_shutdown_after_grace())
+
+
+@app.on_event("startup")
+async def _open_dashboard_in_browser():
+    """
+    Open the dashboard once the server is actually accepting connections, rather
+    than guessing with a sleep before uvicorn.run().
+    """
+    if not AUTO_OPEN_BROWSER:
+        return
+    url = f"http://{HOST}:{PORT}"
+    try:
+        # Headless machines have no browser to launch; that must not be fatal.
+        opened = webbrowser.open(url)
+        print(f"Opened dashboard at {url}" if opened
+              else f"No browser available to open {url} — navigate there manually.")
+    except Exception as exc:
+        print(f"Could not open a browser ({exc}) — navigate to {url} manually.")
+
+
 @app.get("/api/voice_status")
 async def get_voice_status():
     """
@@ -244,6 +593,8 @@ async def websocket_voice(websocket: WebSocket):
     Offline speech recognition. The client streams 16 kHz mono 16-bit PCM; each
     finalised utterance comes back as a transcript. Audio never leaves the machine.
     """
+    if not await websocket_authorised(websocket):
+        return
     await websocket.accept()
 
     if not voice_engine.is_available():
@@ -326,20 +677,15 @@ def _compute_replay_counts(chunk_rows=200_000):
         probs[start:start + len(block)] = primary_model.predict(block[ordered_columns])
 
     prob_s = pd.Series(probs, index=frame.index)
-    pid = frame["Patient ID"]
 
-    # Sustained = the immediately preceding hour for the same patient also crossed
-    # threshold. Equivalent to the previous risk_history[-2] lookback.
-    prev_prob = prob_s.groupby(pid).shift(1)
-    is_sustained = (prev_prob >= ALERT_THRESHOLD) & (prob_s >= ALERT_THRESHOLD)
-
-    # Organ markers use the same missing-value fallbacks as the original loop.
-    lactate = frame["Lactate"].fillna(0.0)
-    o2sat = frame["O2Sat"].fillna(100.0)
-    severe_organ = (lactate > 2.0) & (o2sat < 90.0)
-
-    unsuppressed = prob_s >= ALERT_THRESHOLD
-    suppressed = unsuppressed & (is_sustained | severe_organ)
+    # Suppression rule lives in alerting.py so this and ReplayEngine cannot drift.
+    unsuppressed, suppressed = alerting.evaluate_series(
+        probabilities=prob_s,
+        patient_ids=frame["Patient ID"],
+        lactate=frame["Lactate"],
+        o2sat=frame["O2Sat"],
+        alert_threshold=ALERT_THRESHOLD,
+    )
     never_sepsis = frame.groupby("Patient ID")["SepsisLabel"].transform("max") == 0
 
     return {
@@ -430,102 +776,108 @@ def predict_sepsis_risk(features_dict, missing_mask=None):
         
     return prob, decision_certainty, risk_level, shap_attribs
 
-# Helper function for LLM response
-def get_llm_clinical_explanation(features, prob, decision_certainty, risk_level):
-    # Retrieve API configurations from environment
-    openai_key = os.environ.get("OPENAI_API_KEY", "")
-    llm_base_url = os.environ.get("LLM_BASE_URL", "")
-    llm_model = os.environ.get("LLM_MODEL", "gpt-4o-mini")
-    
-    # Format variables string
-    vars_summary = []
-    for f in features_info:
-        val = features.get(f["name"])
-        val_str = f"{val:.2f}" if val is not None else "N/A"
-        vars_summary.append(f"{f['name']}: {val_str}")
-    vars_str = ", ".join(vars_summary)
-    
-    prompt = f"""You are a specialized clinical decision support AI assistant.
-Analyze this patient's current ICU clinical variables and LightGBM sepsis prediction output:
+# Clinical explanation, generated locally.
+#
+# This deliberately has no LLM path. An earlier version called out to an
+# OpenAI-compatible endpoint when OPENAI_API_KEY or LLM_BASE_URL was set, which is
+# incompatible with running air-gapped. The explanation is now derived entirely from
+# the model's own SHAP attributions, so it reflects what actually drove the
+# prediction rather than a fixed checklist of thresholds.
 
-[ML Model Sepsis Assessment]
-Sepsis Probability: {prob:.1%}
-Decision Certainty: {decision_certainty:.1%}
-Risk Category: {risk_level} Risk
+# Units and a plain-language reading for each feature the explanation can mention.
+FEATURE_NARRATIVE = {
+    "Lactate":         ("mmol/L",  "raised lactate, a marker of hypoperfusion", "lactate within range"),
+    "O2Sat":           ("%",       "reduced oxygen saturation", "oxygenation preserved"),
+    "MAP":             ("mmHg",    "low mean arterial pressure", "mean arterial pressure adequate"),
+    "SBP":             ("mmHg",    "low systolic pressure", "systolic pressure adequate"),
+    "HR":              ("bpm",     "tachycardia", "heart rate unremarkable"),
+    "Temp":            ("°C",      "temperature derangement", "temperature normal"),
+    "Resp":            ("/min",    "elevated respiratory rate", "respiratory rate normal"),
+    "WBC":             ("x10^9/L", "abnormal white cell count", "white cell count normal"),
+    "Creatinine":      ("mg/dL",   "raised creatinine, suggesting renal dysfunction", "renal indices unremarkable"),
+    "Bilirubin_total": ("mg/dL",   "raised bilirubin, suggesting hepatic dysfunction", "bilirubin normal"),
+    "Platelets":       ("x10^3/uL","low platelet count", "platelet count normal"),
+    "Glucose":         ("mg/dL",   "dysglycaemia", "glucose within range"),
+    "pH":              ("",        "acid-base disturbance", "acid-base balance normal"),
+    "PaCO2":           ("mmHg",    "abnormal PaCO2", "PaCO2 normal"),
+    "BUN":             ("mg/dL",   "raised urea", "urea normal"),
+    "Hgb":             ("g/dL",    "low haemoglobin", "haemoglobin normal"),
+    "PTT":             ("sec",     "prolonged clotting time", "clotting time normal"),
+    "HCO3":            ("mEq/L",   "low bicarbonate", "bicarbonate normal"),
+    "ICULOS":          ("hrs",     "length of ICU stay", "length of ICU stay"),
+    "HospAdmTime":     ("hrs",     "time from hospital to ICU admission", "admission timing"),
+    "Age":             ("yrs",     "age", "age"),
+    "Gender":          ("",        "sex", "sex"),
+}
 
-[Clinical Variables]
-{vars_str}
 
-(Note: N/A means the variable was not measured/missing, which LightGBM handles natively).
+def generate_clinical_explanation(features, prob, decision_certainty, risk_level, shap_contribs=None):
+    """
+    Build the advisor text locally from the model's own feature attributions.
 
-Provide a highly professional and concise assessment in English for the attending clinician:
-1. Identify the key clinical abnormalities driving the risk (e.g. shock indicators like high Lactate or low MAP, respiratory compromise, renal/hepatic dysfunction, fever/leukocytosis).
-2. Briefly explain why the machine learning model calculated this Sepsis Risk level based on the clinical profile.
-3. Suggest the top 3-4 immediate evidence-based clinical actions (e.g., fluid administration, lactate clearance tracking, broad-spectrum antibiotics, blood cultures) in accordance with the Surviving Sepsis Campaign guidelines.
+    `shap_contribs` is the per-feature contribution dict returned by
+    predict_sepsis_risk(). The abnormalities called out are the top few features by
+    absolute contribution, so the explanation changes with what actually drove this
+    particular prediction instead of restating a fixed threshold checklist.
+    """
+    contribs = shap_contribs or {}
 
-Format your response in 3 short, easy-to-read paragraphs. Be precise and professional.
-"""
+    # Rank by absolute contribution; positive pushes risk up, negative pulls it down.
+    ranked = sorted(contribs.items(), key=lambda kv: abs(kv[1]), reverse=True)[:4]
 
-    if not openai_key and not llm_base_url:
-        # Return fallback rule-based explanation
-        abnormalities = []
-        lac = features.get("Lactate")
-        o2 = features.get("O2Sat")
-        temp = features.get("Temp")
-        wbc = features.get("WBC")
-        creat = features.get("Creatinine")
-        map_val = features.get("MAP")
-        
-        if lac is not None and lac > 2.0:
-            abnormalities.append(f"Hyperlactatemia ({lac} mmol/L)")
-        if o2 is not None and o2 < 92:
-            abnormalities.append(f"Hypoxia (O2 Saturation {o2}%)")
-        if temp is not None and (temp > 38.0 or temp < 36.0):
-            abnormalities.append(f"Abnormal Temperature ({temp}°C)")
-        if wbc is not None and (wbc > 12.0 or wbc < 4.0):
-            abnormalities.append(f"Leukocytosis/Leukopenia ({wbc} x10⁹/L)")
-        if creat is not None and creat > 1.5:
-            abnormalities.append(f"Elevated Creatinine ({creat} mg/dL, indicating renal dysfunction)")
-        if map_val is not None and map_val < 65:
-            abnormalities.append(f"Hypotension (MAP {map_val} mmHg, indicating poor perfusion)")
-            
-        abn_str = "; ".join(abnormalities) if abnormalities else "No extreme clinical vital/lab abnormalities detected."
-        
-        text = (
-            f"**Clinical Assessment (Rule-based Fallback)**\n\n"
-            f"The patient's clinical profile indicates a Sepsis Probability of {prob:.1%} ({risk_level} Risk Category) with a decision certainty of {decision_certainty:.1%}. "
-            f"Identified abnormalities include: {abn_str}.\n\n"
-            f"The LightGBM model predicted this risk based on the combined presence of these clinical parameters. The model has mapped these features natively to predict Sepsis, with Lactate and oxygen saturation contributing strongly to the decision boundary.\n\n"
-            f"**Recommended Actions:**\n"
-            f"1. Measure and track lactate clearance every 2-4 hours.\n"
-            f"2. Obtain blood cultures prior to administration of any new empiric antimicrobials.\n"
-            f"3. Administer broad-spectrum empiric antibiotics and initiate fluid resuscitation (30 mL/kg crystalloid) if sepsis-induced hypoperfusion is suspected.\n"
-            f"4. Closely monitor mean arterial pressure (target MAP >= 65 mmHg) and urine output."
+    drivers_up, drivers_down = [], []
+    for name, contrib in ranked:
+        unit, abnormal_phrase, normal_phrase = FEATURE_NARRATIVE.get(name, ("", name, name))
+        val = features.get(name)
+        val_str = f"{val:.2f}{(' ' + unit) if unit else ''}" if isinstance(val, (int, float)) else "not measured"
+        phrase = abnormal_phrase if contrib > 0 else normal_phrase
+        entry = f"{name} ({val_str}) — {phrase}"
+        (drivers_up if contrib > 0 else drivers_down).append(entry)
+
+    if drivers_up:
+        up_str = "; ".join(drivers_up)
+        para_drivers = (
+            f"The variables contributing most strongly toward this risk estimate are: {up_str}."
         )
-        return text
-
-    try:
-        if llm_base_url:
-            client = OpenAI(api_key=openai_key or "local-key", base_url=llm_base_url)
-        else:
-            client = OpenAI(api_key=openai_key)
-            
-        response = client.chat.completions.create(
-            model=llm_model,
-            messages=[
-                {"role": "system", "content": "You are a professional clinical ICU sepsis advisor."},
-                {"role": "user", "content": prompt}
-            ],
-            temperature=0.2,
-            max_tokens=400
+    else:
+        para_drivers = (
+            "No individual variable is pushing this estimate upward; the score is "
+            "dominated by features that argue against sepsis."
         )
-        return response.choices[0].message.content.strip()
-    except Exception as e:
-        return f"AI Advisor Error: {str(e)}\n\nFallback: Sepsis Probability is {prob:.1%} ({risk_level} Risk). Clinical variables show abnormalities. Standard Surviving Sepsis guidelines should be followed immediately."
+
+    if drivers_down:
+        para_drivers += f" Pulling the estimate down: {'; '.join(drivers_down)}."
+
+    missing = [f["name"] for f in features_info if features.get(f["name"]) is None]
+    completeness_note = (
+        f" {len(missing)} of {len(features_info)} variables were not measured at this hour, "
+        f"so their contribution is inferred from the missingness pattern."
+        if missing else ""
+    )
+
+    text = (
+        "**Clinical Assessment (local, model-derived)**\n\n"
+        f"The patient's current profile gives a sepsis probability of {prob:.1%} "
+        f"({risk_level} risk category), with a decision certainty of {decision_certainty:.1%}."
+        f"{completeness_note}\n\n"
+        f"{para_drivers}\n\n"
+        "These attributions come from the gradient-boosted model's own per-prediction "
+        "feature contributions, so they describe this patient at this hour rather than a "
+        "general rule. Note that attribution explains the model's reasoning, not causation.\n\n"
+        "**Recommended Actions:**\n"
+        "1. Measure and track lactate clearance every 2-4 hours.\n"
+        "2. Obtain blood cultures prior to administration of any new empiric antimicrobials.\n"
+        "3. Administer broad-spectrum empiric antibiotics and initiate fluid resuscitation "
+        "(30 mL/kg crystalloid) if sepsis-induced hypoperfusion is suspected.\n"
+        "4. Closely monitor mean arterial pressure (target MAP >= 65 mmHg) and urine output."
+    )
+    return text
 
 # 3. Static Patient WebSocket Endpoint
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
+    if not await websocket_authorised(websocket):
+        return
     await websocket.accept()
     print("Static WebSocket client connected.")
     
@@ -612,8 +964,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 
             elif msg_type == "ask_advisor":
                 features = message.get("features", {})
-                prob, cert, r_lvl, _ = predict_sepsis_risk(features)
-                explanation = get_llm_clinical_explanation(features, prob, cert, r_lvl)
+                prob, cert, r_lvl, shap_vals = predict_sepsis_risk(features)
+                explanation = generate_clinical_explanation(features, prob, cert, r_lvl, shap_vals)
                 await websocket.send_text(json.dumps({
                     "type": "advisor_response",
                     "explanation": explanation
@@ -627,6 +979,8 @@ async def websocket_endpoint(websocket: WebSocket):
 # 4. Simulated Live Replay WebSocket Endpoint
 @app.websocket("/ws/live/{patient_id}")
 async def websocket_live_endpoint(websocket: WebSocket, patient_id: str, playback_speed: int = Query(10)):
+    if not await websocket_authorised(websocket):
+        return
     await websocket.accept()
 
     # Validate before the ID is used to locate a patient file.
@@ -679,6 +1033,35 @@ async def websocket_live_endpoint(websocket: WebSocket, patient_id: str, playbac
 app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")
 
 if __name__ == "__main__":
-    # Start web server on port 8000
-    print("Starting Sepsis Web Server on http://127.0.0.1:8000...")
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    print(f"Starting Sepsis Web Server on http://{HOST}:{PORT} ...")
+
+    # Construct the Server explicitly rather than calling uvicorn.run(), so the
+    # heartbeat shutdown path can set should_exit and get a graceful stop that
+    # flushes session_logs.jsonl and latency_log.jsonl.
+    config = uvicorn.Config(app, host=HOST, port=PORT, log_level="info")
+    uvicorn_server = uvicorn.Server(config)
+
+    # Bind the listening socket ourselves so address reuse is explicit and
+    # verifiable. Without SO_REUSEADDR the OS can hold the port in TIME_WAIT after
+    # shutdown and an immediate restart fails with "address already in use" — which
+    # is the concrete meaning of "freeing the port" after auto-shutdown.
+    #
+    # On Windows SO_REUSEADDR has different semantics (it allows two live sockets to
+    # bind the same port rather than reclaiming a lingering one), so it is not set
+    # there; Windows releases the port on close without needing it.
+    import socket
+
+    listen_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if os.name != "nt":
+        listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listen_sock.bind((HOST, PORT))
+    listen_sock.listen(2048)
+    listen_sock.set_inheritable(True)
+
+    try:
+        uvicorn_server.run(sockets=[listen_sock])
+    finally:
+        try:
+            listen_sock.close()
+        except OSError:
+            pass

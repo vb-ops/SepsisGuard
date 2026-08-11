@@ -1,15 +1,22 @@
 /* ============================================================================
-   Voice commands — an alternative interaction channel alongside mouse/keyboard.
+   Voice commands — offline speech recognition
    ----------------------------------------------------------------------------
-   Uses the Web Speech API (SpeechRecognition). This complements the existing
-   text-to-speech readback: the dashboard could already speak, now it can listen.
+   Recognition runs entirely on this machine. The browser's built-in
+   SpeechRecognition API is deliberately NOT used: Chrome implements it by
+   streaming microphone audio to a cloud speech service, which both fails on an
+   air-gapped machine and would send anything spoken near the microphone off the
+   box. There is no fallback to it — if local recognition is unavailable, voice
+   input is disabled and says so.
 
-   Loaded after client.js, so it reuses that file's element references, showToast()
-   and logUsabilityEvent() rather than duplicating them.
+   Audio path: getUserMedia -> Web Audio -> downsample to 16 kHz mono PCM16 ->
+   WebSocket /ws/voice -> Vosk on the server -> transcript back.
 
-   Safety: commands that place clinical orders or dismiss an alert deliberately do
-   NOT act directly. They open the same confirmation dialog a click would, and need
-   a spoken "confirm". Voice never places an order on its own.
+   Loaded after client.js, so it reuses that file's element references,
+   showToast() and logUsabilityEvent().
+
+   Safety: commands that place clinical orders or dismiss an alert do NOT act
+   directly. They open the same confirmation dialog a click would and require a
+   spoken "confirm"; "cancel" aborts.
    ========================================================================== */
 
 const voiceListenBtn = document.getElementById("voice-listen-btn");
@@ -24,167 +31,19 @@ const voiceHelpClose = document.getElementById("voice-help-close");
 const voiceHelpOk = document.getElementById("voice-help-ok");
 const voiceCmdGrid = document.getElementById("voice-cmd-grid");
 
-const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
-let recognition = null;
+// Target rate for the server-side recogniser.
+const VOICE_SAMPLE_RATE = 16000;
+
 let voiceListening = false;
-// Set once we know why voice is unavailable, so the control can say so rather
-// than inviting the user to retry something that cannot work.
+let voiceSocket = null;
+let voiceAudioContext = null;
+let voiceMicStream = null;
+let voiceProcessor = null;
+let voiceSourceNode = null;
+let voiceLocalAvailable = null;   // null until /api/voice_status has answered
 let voiceUnavailableReason = null;
 
-/* --- Engine selection -------------------------------------------------------
-   Two recognition backends:
-
-   "local"   Vosk running in this application's own server. Audio is streamed to
-             localhost as PCM and never leaves the machine, so it works fully
-             offline. Preferred whenever the model is installed.
-
-   "browser" The Web Speech API. Convenient, but NOT on-device — Chrome streams
-             audio to Google's servers, so it fails offline and sends anything
-             spoken near the microphone off the machine. Fallback only.
---------------------------------------------------------------------------- */
-let voiceEngine = null;          // "local" | "browser" | null
-let voiceSocket = null;
-let audioContext = null;
-let audioStream = null;
-let audioNode = null;
-let audioSource = null;
-const LOCAL_SAMPLE_RATE = 16000;
-
-// Resolve which engine to use before the user first presses the button.
-async function initVoiceEngine() {
-    try {
-        const res = await fetch("/api/voice_status");
-        const status = await res.json();
-        if (status.local_available) {
-            voiceEngine = "local";
-            if (voiceListenBtn) {
-                voiceListenBtn.setAttribute(
-                    "data-tooltip",
-                    "Voice commands (V) — offline recognition, audio stays on this machine"
-                );
-            }
-            return;
-        }
-        // No local model: fall back to the browser engine if it exists at all.
-        voiceEngine = SpeechRecognitionCtor ? "browser" : null;
-        if (voiceEngine === "browser" && voiceListenBtn) {
-            voiceListenBtn.setAttribute(
-                "data-tooltip",
-                "Voice commands (V) — cloud recognition, needs internet. "
-                + "Run scripts/fetch_voice_model.py for offline support."
-            );
-        }
-    } catch (e) {
-        voiceEngine = SpeechRecognitionCtor ? "browser" : null;
-    }
-
-    if (!voiceEngine && voiceInputControl) voiceInputControl.classList.add("hidden");
-}
-
-// Average-and-pick resampling from the AudioContext rate (usually 44.1/48 kHz)
-// down to the 16 kHz mono the model expects, then float -> 16-bit PCM.
-function downsampleToPcm16(input, inputRate, targetRate) {
-    if (targetRate === inputRate) {
-        const out = new Int16Array(input.length);
-        for (let i = 0; i < input.length; i++) {
-            const s = Math.max(-1, Math.min(1, input[i]));
-            out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-        }
-        return out;
-    }
-
-    const ratio = inputRate / targetRate;
-    const outLength = Math.floor(input.length / ratio);
-    const out = new Int16Array(outLength);
-    let outIndex = 0;
-    let inIndex = 0;
-
-    while (outIndex < outLength) {
-        const nextIn = Math.round((outIndex + 1) * ratio);
-        let sum = 0;
-        let count = 0;
-        for (let i = inIndex; i < nextIn && i < input.length; i++) { sum += input[i]; count++; }
-        const sample = count ? sum / count : 0;
-        const clamped = Math.max(-1, Math.min(1, sample));
-        out[outIndex] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
-        outIndex++;
-        inIndex = nextIn;
-    }
-    return out;
-}
-
-async function startLocalRecognition() {
-    const wsScheme = window.location.protocol === "https:" ? "wss" : "ws";
-    voiceSocket = new WebSocket(`${wsScheme}://${window.location.host}/ws/voice`);
-    voiceSocket.binaryType = "arraybuffer";
-
-    voiceSocket.onmessage = (event) => {
-        let msg;
-        try { msg = JSON.parse(event.data); } catch (e) { return; }
-
-        if (msg.type === "transcript") {
-            handleVoiceTranscript(msg.text);
-        } else if (msg.type === "voice_unavailable") {
-            showToast("Offline recognition unavailable: " + msg.reason, "error", 7000);
-            stopVoiceListening();
-        } else if (msg.type === "voice_ready") {
-            showToast("Voice commands on (offline). Say “help” for the list.", "success", 3500);
-        }
-    };
-
-    voiceSocket.onerror = () => {
-        showToast("Could not reach the local speech service.", "error", 5000);
-        stopVoiceListening();
-    };
-
-    try {
-        audioStream = await navigator.mediaDevices.getUserMedia({
-            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
-        });
-    } catch (e) {
-        showToast("Microphone permission denied.", "error", 5000);
-        stopVoiceListening();
-        return;
-    }
-
-    audioContext = new (window.AudioContext || window.webkitAudioContext)();
-    audioSource = audioContext.createMediaStreamSource(audioStream);
-
-    // ScriptProcessorNode is deprecated but needs no extra module file, which keeps
-    // the offline bundle self-contained. Buffer is 4096 frames (~85 ms at 48 kHz).
-    audioNode = audioContext.createScriptProcessor(4096, 1, 1);
-    audioNode.onaudioprocess = (e) => {
-        if (!voiceSocket || voiceSocket.readyState !== WebSocket.OPEN) return;
-        const pcm = downsampleToPcm16(
-            e.inputBuffer.getChannelData(0), audioContext.sampleRate, LOCAL_SAMPLE_RATE
-        );
-        voiceSocket.send(pcm.buffer);
-    };
-
-    audioSource.connect(audioNode);
-    // Chrome will not run a ScriptProcessor unless it reaches a destination; a muted
-    // gain node satisfies that without echoing the microphone to the speakers.
-    const mute = audioContext.createGain();
-    mute.gain.value = 0;
-    audioNode.connect(mute);
-    mute.connect(audioContext.destination);
-
-    voiceListening = true;
-    setVoiceStatus("Listening… (offline)", true);
-}
-
-function stopLocalRecognition() {
-    if (audioNode) { try { audioNode.disconnect(); audioNode.onaudioprocess = null; } catch (e) {} audioNode = null; }
-    if (audioSource) { try { audioSource.disconnect(); } catch (e) {} audioSource = null; }
-    if (audioStream) { audioStream.getTracks().forEach(t => t.stop()); audioStream = null; }
-    if (audioContext) { try { audioContext.close(); } catch (e) {} audioContext = null; }
-    if (voiceSocket) { try { voiceSocket.close(); } catch (e) {} voiceSocket = null; }
-}
-
-// Speech recognition returns numbers inconsistently: "a p 15", "a p one five" and
-// "a p fifteen" are all plausible for the same patient. Single digits are collected
-// positionally ("one five" -> 15); teens/tens are parsed as whole values so
-// "fifteen" and "twenty three" also resolve.
+// Spoken digits, so "patient a p one five" resolves as well as "a p 15".
 const DIGIT_WORDS = {
     zero: "0", oh: "0", o: "0", one: "1", won: "1", two: "2", to: "2", too: "2",
     three: "3", four: "4", for: "4", five: "5", six: "6", seven: "7",
@@ -210,8 +69,8 @@ function normaliseSpeech(text) {
 function extractPatientToken(phrase) {
     const words = phrase.split(/\s+/);
     let set = "";
-    let digitRun = "";     // positional digits: "one five" -> "15"
-    let wholeValue = null; // spoken whole numbers: "fifteen", "twenty three"
+    let digitRun = "";
+    let wholeValue = null;
     let pendingTens = 0;
 
     function flushTens() {
@@ -227,24 +86,16 @@ function extractPatientToken(phrase) {
         if (w === "p" || w === "patient" || w === "pee") continue;
 
         if (/^\d+$/.test(w)) { flushTens(); digitRun += w; continue; }
-
         if (TENS_WORDS[w] !== undefined) { flushTens(); pendingTens = TENS_WORDS[w]; continue; }
-
-        if (TEEN_WORDS[w] !== undefined) {
-            flushTens();
-            wholeValue = (wholeValue || 0) + TEEN_WORDS[w];
-            continue;
-        }
+        if (TEEN_WORDS[w] !== undefined) { flushTens(); wholeValue = (wholeValue || 0) + TEEN_WORDS[w]; continue; }
 
         if (DIGIT_WORDS[w] !== undefined) {
-            // A digit directly after a tens word completes it ("twenty three").
             if (pendingTens) {
                 wholeValue = (wholeValue || 0) + pendingTens + parseInt(DIGIT_WORDS[w], 10);
                 pendingTens = 0;
             } else {
                 digitRun += DIGIT_WORDS[w];
             }
-            continue;
         }
     }
     flushTens();
@@ -263,7 +114,6 @@ function resolvePatientFromSpeech(phrase) {
     const token = extractPatientToken(phrase);
     if (!token) return null;
     const options = Array.from(patientSelect.options).map(o => o.value).filter(Boolean);
-    // Compare numerically so "15" matches p00015 regardless of zero padding.
     for (const v of options) {
         if (!v.startsWith(token.set + "_")) continue;
         if (parseInt(v.replace(/^[AB]_p/, ""), 10) === token.value) return v;
@@ -279,7 +129,20 @@ function setVoiceStatus(text, active) {
     if (voiceHud) voiceHud.classList.toggle("hidden", !active);
 }
 
-// Checked in order, so specific phrases must precede general ones.
+/** Disable the control outright — used when local recognition cannot run. */
+function markVoiceUnavailable(reason) {
+    voiceLocalAvailable = false;
+    voiceUnavailableReason = reason || "Local speech recognition is unavailable.";
+    if (voiceInputControl) voiceInputControl.classList.add("unavailable");
+    if (voiceListenBtn) {
+        voiceListenBtn.disabled = true;
+        voiceListenBtn.setAttribute("data-tooltip", voiceUnavailableReason);
+        voiceListenBtn.setAttribute("aria-label", "Voice input unavailable: " + voiceUnavailableReason);
+    }
+    setVoiceStatus("Voice Unavailable", false);
+}
+
+// Command table. Checked in order, so specific phrases must precede general ones.
 const VOICE_COMMANDS = [
     { say: "help", test: function (p) { return /^(help|commands|what can i say)$/.test(p); },
       run: function () { return openVoiceHelp(); } },
@@ -382,109 +245,142 @@ function handleVoiceTranscript(rawText) {
     logUsabilityEvent("voice_command", "voice", "unrecognised: " + phrase);
 }
 
-function startVoiceListening() {
+/** Ask the server whether local recognition can run at all. */
+async function checkVoiceAvailability() {
+    try {
+        const res = await fetch("/api/voice_status");
+        const data = await res.json();
+        if (!data.local_available) {
+            markVoiceUnavailable(data.reason || "Offline speech model not installed.");
+            return false;
+        }
+        voiceLocalAvailable = true;
+        return true;
+    } catch (e) {
+        markVoiceUnavailable("Could not reach the local speech service.");
+        return false;
+    }
+}
+
+/**
+ * Linear-interpolation downsample to 16 kHz and convert to signed 16-bit PCM,
+ * which is what the server-side recogniser expects.
+ */
+function toPcm16(float32, inputRate) {
+    const ratio = inputRate / VOICE_SAMPLE_RATE;
+    const outLength = Math.floor(float32.length / ratio);
+    const out = new Int16Array(outLength);
+    for (let i = 0; i < outLength; i++) {
+        const src = i * ratio;
+        const lo = Math.floor(src);
+        const hi = Math.min(lo + 1, float32.length - 1);
+        const sample = float32[lo] + (float32[hi] - float32[lo]) * (src - lo);
+        const clamped = Math.max(-1, Math.min(1, sample));
+        out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+    }
+    return out;
+}
+
+async function startVoiceListening() {
     if (voiceListening) return;
 
-    // Prefer the local engine: it works offline and keeps audio on this machine.
-    if (voiceEngine === "local") {
-        startLocalRecognition();
+    if (voiceLocalAvailable === null) {
+        const ok = await checkVoiceAvailability();
+        if (!ok) return;
+    }
+    if (!voiceLocalAvailable) {
+        showToast(voiceUnavailableReason, "error", 7000);
         return;
     }
 
-    if (!SpeechRecognitionCtor) {
-        showToast("This browser has no speech recognition. Chrome or Edge is required.", "error", 6000);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        markVoiceUnavailable("This browser cannot capture microphone audio.");
         return;
     }
-
-    recognition = new SpeechRecognitionCtor();
-    recognition.lang = "en-US";
-    recognition.continuous = true;
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 3;
-
-    recognition.onstart = function () { voiceListening = true; setVoiceStatus("Listening…", true); };
-
-    recognition.onresult = function (event) {
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-            if (event.results[i].isFinal) handleVoiceTranscript(event.results[i][0].transcript);
-        }
-    };
-
-    recognition.onerror = function (event) {
-        switch (event.error) {
-            case "no-speech":
-                // Routine during a pause — not surfaced, keep listening.
-                return;
-
-            case "not-allowed":
-            case "service-not-allowed":
-                showToast("Microphone permission denied. Allow mic access to use voice commands.", "error", 6000);
-                stopVoiceListening();
-                return;
-
-            case "audio-capture":
-                showToast("No microphone found. Check that one is connected and enabled.", "error", 6000);
-                stopVoiceListening();
-                return;
-
-            case "network":
-                // The browser's SpeechRecognition is NOT on-device: Chrome streams
-                // audio to Google's servers. With no internet (or the endpoint
-                // blocked) it fails here. Stop rather than let onend retry forever.
-                voiceUnavailableReason = "offline";
-                showToast(
-                    "Voice commands need an internet connection — the browser's speech "
-                    + "recognition runs in the cloud, not on this machine. Keyboard shortcuts "
-                    + "still work offline (press ? for the list).",
-                    "warning", 9000
-                );
-                stopVoiceListening();
-                return;
-
-            case "aborted":
-                return;
-
-            default:
-                showToast("Voice error: " + event.error, "error", 4000);
-                stopVoiceListening();
-        }
-    };
-
-    // Chrome ends a session periodically; restart while the user still wants it on.
-    recognition.onend = function () {
-        if (voiceListening) {
-            try {
-                recognition.start();
-            } catch (e) {
-                voiceListening = false;
-                setVoiceStatus("Voice Cmds Off", false);
-            }
-        } else {
-            setVoiceStatus("Voice Cmds Off", false);
-        }
-    };
 
     try {
-        recognition.start();
-        showToast("Voice commands on. Say “help” for the list.", "success", 3500);
+        voiceMicStream = await navigator.mediaDevices.getUserMedia({
+            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+        });
     } catch (e) {
-        showToast("Could not start voice recognition.", "error", 4000);
+        showToast("Microphone permission denied.", "error", 5000);
+        return;
     }
+
+    const wsScheme = window.location.protocol === "https:" ? "wss" : "ws";
+    voiceSocket = new WebSocket(`${wsScheme}://${window.location.host}/ws/voice`);
+    voiceSocket.binaryType = "arraybuffer";
+
+    voiceSocket.onmessage = (event) => {
+        let msg;
+        try { msg = JSON.parse(event.data); } catch (e) { return; }
+
+        if (msg.type === "transcript" && msg.text) {
+            handleVoiceTranscript(msg.text);
+        } else if (msg.type === "voice_unavailable") {
+            markVoiceUnavailable(msg.reason || "Local speech recognition is unavailable.");
+            stopVoiceListening();
+            showToast(msg.reason || "Local speech recognition is unavailable.", "error", 7000);
+        } else if (msg.type === "voice_ready") {
+            voiceListening = true;
+            setVoiceStatus("Listening…", true);
+            showToast("Voice commands on (offline). Say “help” for the list.", "success", 3500);
+        } else if (msg.type === "voice_error") {
+            showToast("Voice error: " + (msg.message || "unknown"), "error", 5000);
+            stopVoiceListening();
+        }
+    };
+
+    voiceSocket.onerror = () => {
+        showToast("Could not connect to the local speech service.", "error", 5000);
+        stopVoiceListening();
+    };
+
+    voiceSocket.onclose = () => {
+        if (voiceListening) stopVoiceListening();
+    };
+
+    voiceSocket.onopen = () => {
+        voiceAudioContext = new (window.AudioContext || window.webkitAudioContext)();
+        voiceSourceNode = voiceAudioContext.createMediaStreamSource(voiceMicStream);
+
+        // ScriptProcessor is deprecated but is the widest-support option that needs
+        // no separate worklet file — which matters for an offline, file-local deploy.
+        voiceProcessor = voiceAudioContext.createScriptProcessor(4096, 1, 1);
+        voiceProcessor.onaudioprocess = (e) => {
+            if (!voiceSocket || voiceSocket.readyState !== WebSocket.OPEN) return;
+            const pcm = toPcm16(e.inputBuffer.getChannelData(0), voiceAudioContext.sampleRate);
+            voiceSocket.send(pcm.buffer);
+        };
+
+        voiceSourceNode.connect(voiceProcessor);
+        // Route to a muted gain node so the processor runs without echoing audio back.
+        const sink = voiceAudioContext.createGain();
+        sink.gain.value = 0;
+        voiceProcessor.connect(sink);
+        sink.connect(voiceAudioContext.destination);
+    };
 }
 
 function stopVoiceListening() {
     voiceListening = false;
-    stopLocalRecognition();
-    if (recognition) { try { recognition.stop(); } catch (e) {} }
-    setVoiceStatus(voiceUnavailableReason === "offline" ? "Voice Needs Internet" : "Voice Cmds Off", false);
-    if (voiceUnavailableReason === "offline" && voiceInputControl) {
-        voiceInputControl.classList.add("unavailable");
-        if (voiceListenBtn) {
-            voiceListenBtn.setAttribute(
-                "data-tooltip",
-                "Unavailable offline — browser speech recognition is cloud-based"
-            );
-        }
+
+    if (voiceProcessor) { try { voiceProcessor.disconnect(); } catch (e) {} voiceProcessor = null; }
+    if (voiceSourceNode) { try { voiceSourceNode.disconnect(); } catch (e) {} voiceSourceNode = null; }
+    if (voiceAudioContext) { try { voiceAudioContext.close(); } catch (e) {} voiceAudioContext = null; }
+    if (voiceMicStream) {
+        voiceMicStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+        voiceMicStream = null;
+    }
+    if (voiceSocket) {
+        try { if (voiceSocket.readyState === WebSocket.OPEN) voiceSocket.close(); } catch (e) {}
+        voiceSocket = null;
+    }
+
+    if (voiceLocalAvailable === false) {
+        setVoiceStatus("Voice Unavailable", false);
+    } else {
+        setVoiceStatus("Voice Cmds Off", false);
     }
 }
 
@@ -527,10 +423,6 @@ document.addEventListener("keydown", function (e) {
     if (e.key === "v" || e.key === "V") toggleVoiceListening();
 });
 
-// Hide the control where the API is unavailable rather than offering a dead button.
-if (!SpeechRecognitionCtor && voiceInputControl) {
-    voiceInputControl.classList.add("hidden");
-}
-
-// Decide which engine to use as soon as the page is ready.
-initVoiceEngine();
+// Resolve availability on load so the control shows its true state before the
+// user clicks it.
+checkVoiceAvailability();

@@ -1547,3 +1547,37 @@ window.onload = () => {
         window.speechSynthesis.getVoices();
     }
 };
+
+/* ---------------------------------------------------------------------------
+   Tab-lifetime heartbeat.
+
+   The server has no way to know a browser tab closed — HTTP is stateless and
+   there is no browser-to-process signal for it. This socket stays open for the
+   life of the page; the server treats its closure (after a short grace period,
+   so a refresh does not count) as the tab being closed.
+   --------------------------------------------------------------------------- */
+let heartbeatSocket = null;
+let heartbeatTimer = null;
+
+function startHeartbeat() {
+    const wsScheme = window.location.protocol === "https:" ? "wss" : "ws";
+    try {
+        heartbeatSocket = new WebSocket(`${wsScheme}://${window.location.host}/ws/heartbeat`);
+    } catch (e) {
+        return;
+    }
+
+    heartbeatSocket.onopen = () => {
+        heartbeatTimer = setInterval(() => {
+            if (heartbeatSocket && heartbeatSocket.readyState === WebSocket.OPEN) {
+                heartbeatSocket.send("ping");
+            }
+        }, 3000);
+    };
+
+    heartbeatSocket.onclose = () => {
+        if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+    };
+}
+
+startHeartbeat();
