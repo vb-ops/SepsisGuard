@@ -1035,6 +1035,14 @@ app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")
 if __name__ == "__main__":
     print(f"Starting Sepsis Web Server on http://{HOST}:{PORT} ...")
 
+    # Free the port if a previous run is still holding it. A failure here must
+    # never stop the app from starting.
+    try:
+        from scripts.free_port import free_port
+        free_port(PORT)
+    except Exception as exc:
+        print(f"Port cleanup skipped ({exc}).")
+
     # Construct the Server explicitly rather than calling uvicorn.run(), so the
     # heartbeat shutdown path can set should_exit and get a graceful stop that
     # flushes session_logs.jsonl and latency_log.jsonl.

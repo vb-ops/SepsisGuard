@@ -48,7 +48,7 @@ Thumbs.db
 .env.local
 
 # Machine-local Claude Code state (launch.json is shared; settings.local.json is not)
-.claude/settings.local.json
+python scripts/free_port.py && uvicorn app:app --host 127.0.0.1 --port 8000
 
 # Offline speech model (~39MB; fetch with scripts/fetch_voice_model.py)
 models/
